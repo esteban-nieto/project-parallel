@@ -37,7 +37,7 @@ export default function Login() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-b from-surface-900 to-slate-900">
+    <div className="min-h-screen flex items-center justify-center p-4 bg-linear-to-b from-surface-900 to-slate-900">
       <div className="card w-full max-w-md p-8">
         <h1 className="font-display text-2xl font-bold text-white mb-1">
           Project Parallel

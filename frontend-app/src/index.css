@@ -1,31 +1,117 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
 
-body {
-  @apply bg-surface-900 text-slate-200 antialiased font-sans;
+@custom-variant dark (&:is(.dark *));
+
+@theme {
+  --font-sans: DM Sans, system-ui, sans-serif;
+  --font-display: Outfit, system-ui, sans-serif;
+
+  --color-primary-50: #f0f9ff;
+  --color-primary-100: #e0f2fe;
+  --color-primary-200: #bae6fd;
+  --color-primary-300: #7dd3fc;
+  --color-primary-400: #38bdf8;
+  --color-primary-500: #0ea5e9;
+  --color-primary-600: #0284c7;
+  --color-primary-700: #0369a1;
+  --color-primary-800: #075985;
+  --color-primary-900: #0c4a6e;
+
+  --color-surface-800: #1e293b;
+  --color-surface-900: #0f172a;
 }
 
-@layer components {
-  .btn {
-    @apply inline-flex items-center justify-center rounded-lg px-4 py-2.5 font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-surface-900 disabled:opacity-50 disabled:pointer-events-none;
+/* En v4 el borde por defecto es currentcolor; se mantiene el gris de v3 */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentcolor);
   }
-  .btn-primary {
-    @apply btn bg-primary-500 text-white hover:bg-primary-600 focus:ring-primary-500;
+}
+
+@utility btn {
+  @apply inline-flex items-center justify-center rounded-lg px-4 py-2.5 font-medium transition-colors focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-offset-surface-900 disabled:opacity-50 disabled:pointer-events-none;
+}
+
+@utility btn-primary {
+  @apply btn bg-primary-500 text-white hover:bg-primary-600 focus:ring-primary-500;
+}
+
+@utility btn-secondary {
+  @apply btn bg-slate-600 text-white hover:bg-slate-500 focus:ring-slate-500;
+}
+
+@utility btn-ghost {
+  @apply btn bg-transparent text-slate-300 hover:bg-slate-800 focus:ring-slate-500;
+}
+
+@utility card {
+  @apply bg-surface-800/80 rounded-xl border border-slate-700/50 shadow-xl;
+}
+
+@utility input {
+  @apply w-full rounded-lg border border-slate-600 bg-slate-800/50 px-3 py-2 text-slate-200 placeholder-slate-500 focus:border-primary-500 focus:outline-hidden focus:ring-1 focus:ring-primary-500;
+}
+
+@utility label {
+  @apply block text-sm font-medium text-slate-400 mb-1;
+}
+
+@layer utilities {
+  body {
+    @apply bg-surface-900 text-slate-200 antialiased font-sans;
   }
-  .btn-secondary {
-    @apply btn bg-slate-600 text-white hover:bg-slate-500 focus:ring-slate-500;
-  }
-  .btn-ghost {
-    @apply btn bg-transparent text-slate-300 hover:bg-slate-800 focus:ring-slate-500;
-  }
-  .card {
-    @apply bg-surface-800/80 rounded-xl border border-slate-700/50 shadow-xl;
-  }
-  .input {
-    @apply w-full rounded-lg border border-slate-600 bg-slate-800/50 px-3 py-2 text-slate-200 placeholder-slate-500 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500;
-  }
-  .label {
-    @apply block text-sm font-medium text-slate-400 mb-1;
-  }
+}
+
+/* Tokens de shadcn/ui con la paleta oscura de la app */
+:root {
+  --radius: 0.5rem;
+  --background: #0f172a;
+  --foreground: #e2e8f0;
+  --card: #1e293b;
+  --card-foreground: #e2e8f0;
+  --popover: #1e293b;
+  --popover-foreground: #e2e8f0;
+  --primary: #0ea5e9;
+  --primary-foreground: #ffffff;
+  --secondary: #475569;
+  --secondary-foreground: #ffffff;
+  --muted: #1e293b;
+  --muted-foreground: #94a3b8;
+  --accent: #334155;
+  --accent-foreground: #e2e8f0;
+  --destructive: #ef4444;
+  --border: #334155;
+  --input: #475569;
+  --ring: #0ea5e9;
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
 }

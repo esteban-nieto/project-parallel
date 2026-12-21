@@ -96,7 +96,7 @@ export default function Historias() {
                   <span className="font-medium text-white">{h.paciente}</span>
                   <span className="text-slate-400 text-sm ml-2">({h.edad} años)</span>
                 </div>
-                <span className={`text-xs px-2 py-0.5 rounded ${h.estado === 'completa' ? 'bg-green-500/20 text-green-400' : 'bg-amber-500/20 text-amber-400'}`}>{h.estado}</span>
+                <span className={`text-xs px-2 py-0.5 rounded-sm ${h.estado === 'completa' ? 'bg-green-500/20 text-green-400' : 'bg-amber-500/20 text-amber-400'}`}>{h.estado}</span>
               </div>
               <p className="text-slate-400 text-sm mt-1 line-clamp-2">{h.motivo}</p>
               <p className="text-slate-500 text-xs mt-1">{formatFecha(h.fecha_creacion)}</p>
