@@ -55,3 +55,7 @@ Thumbs.db
 
 # Docker
 *.pid
+
+# Storybook
+*storybook.log
+storybook-static
