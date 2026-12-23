@@ -78,7 +78,6 @@ class RegistroUsuario(BaseModel):
     usuario: str = Field(..., min_length=3, max_length=100, description="Nombre de usuario único")
     contrasena: str = Field(..., min_length=6, description="Contraseña (mínimo 6 caracteres)")
     email: Optional[EmailStr] = Field(None, description="Correo electrónico (opcional)")
-    rol: str = Field(default="paramedico", description="Rol del usuario")
 
 class LoginUsuario(BaseModel):
     usuario: str = Field(..., description="Nombre de usuario")
@@ -115,7 +114,10 @@ app = FastAPI(
 # Middleware CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Cambiar en producción
+    allow_origins=sorted(
+        {o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()}
+        | {"http://localhost:5173", "http://localhost:5174"}
+    ),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -212,6 +214,11 @@ async def obtener_usuario_actual(
     
     # Decodificar token
     payload = decodificar_token(token)
+    if payload.get("tipo") == "refresco":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token inválido"
+        )
     id_usuario = extraer_id_usuario(payload)
     
     # Obtener usuario de BD
@@ -285,7 +292,7 @@ async def registrar_usuario(datos_usuario: RegistroUsuario, bd: Session = Depend
         usuario=datos_usuario.usuario.lower(),
         email=datos_usuario.email,
         contrasena_hash=hashear_contrasena(datos_usuario.contrasena),
-        rol=datos_usuario.rol
+        rol="paramedico"
     )
     
     bd.add(nuevo_usuario)

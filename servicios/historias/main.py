@@ -179,6 +179,8 @@ def verificar_token(authorization: Optional[str] = Header(None)) -> Dict[str, An
             raise HTTPException(status_code=401, detail="Esquema de autorización inválido")
         
         payload = jwt.decode(token, SECRETO_JWT, algorithms=["HS256"])  # type: ignore[reportUnknownMemberType]
+        if payload.get("tipo") == "refresco":
+            raise HTTPException(status_code=401, detail="Token inválido")
         return cast(Dict[str, Any], dict(payload))
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expirado")

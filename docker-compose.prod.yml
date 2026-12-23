@@ -15,7 +15,7 @@ services:
       POSTGRES_USER: admin
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD obligatorio en producción}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -40,7 +40,7 @@ services:
     environment:
       MONGO_INITDB_DATABASE: project_parallel
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongo_data:/data/db
     healthcheck:
@@ -64,7 +64,7 @@ services:
     container_name: project-parallel-redis
     command: redis-server --appendonly yes
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -90,8 +90,8 @@ services:
       MINIO_ROOT_USER: ${MINIO_USER:?MINIO_USER obligatorio}
       MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:?MINIO_PASSWORD obligatorio}
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - minio_data:/data
     healthcheck:
@@ -122,7 +122,7 @@ services:
       URL_REDIS: redis://redis:6379/0
       SECRETO_JWT: ${JWT_SECRET:?JWT_SECRET obligatorio}
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     depends_on:
       postgres:
         condition: service_healthy
@@ -153,7 +153,7 @@ services:
       URL_BASE_DATOS: postgresql://admin:${DB_PASSWORD}@postgres:5432/project_parallel
       SECRETO_JWT: ${JWT_SECRET}
     ports:
-      - "8002:8002"
+      - "127.0.0.1:8002:8002"
     depends_on:
       postgres:
         condition: service_healthy
@@ -186,7 +186,7 @@ services:
       MINIO_SEGURO: "false"
       SECRETO_JWT: ${JWT_SECRET}
     ports:
-      - "8003:8003"
+      - "127.0.0.1:8003:8003"
     depends_on:
       mongodb:
         condition: service_healthy
@@ -220,7 +220,7 @@ services:
       CLAVE_API_GEMINI: ${GEMINI_API_KEY:-}
       SECRETO_JWT: ${JWT_SECRET}
     ports:
-      - "8004:8004"
+      - "127.0.0.1:8004:8004"
     depends_on:
       mongodb:
         condition: service_healthy
@@ -284,9 +284,8 @@ services:
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
-      - --web.enable-lifecycle
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
@@ -309,7 +308,7 @@ services:
     image: prom/blackbox-exporter:v0.24.0
     container_name: project-parallel-blackbox
     ports:
-      - "9115:9115"
+      - "127.0.0.1:9115:9115"
     volumes:
       - ./monitoring/blackbox.yml:/etc/blackbox_exporter/blackbox.yml:ro
     restart: always
@@ -325,7 +324,7 @@ services:
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_SERVER_ROOT_URL: "${GRAFANA_ROOT_URL:-http://localhost:3000}"
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - grafana_data:/var/lib/grafana
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro

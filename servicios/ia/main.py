@@ -137,9 +137,11 @@ def verificar_token(authorization: Optional[str] = Header(None)) -> dict:
             raise HTTPException(status_code=401, detail="Esquema inválido")
         
         payload = jwt.decode(token, SECRETO_JWT, algorithms=["HS256"])
-        return payload
     except Exception:
         raise HTTPException(status_code=401, detail="Token inválido")
+    if payload.get("tipo") == "refresco":
+        raise HTTPException(status_code=401, detail="Token inválido")
+    return payload
 
 def generar_hash_cache(texto: str) -> str:
     """Generar hash para caché"""
