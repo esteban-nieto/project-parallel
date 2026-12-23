@@ -1,6 +1,6 @@
 """
 Tests del microservicio de Audio: subida, estado, listado.
-Mocks: MinIO, Whisper, MongoDB.
+Mocks: GridFS, Whisper, MongoDB.
 """
 import os
 import sys
@@ -29,7 +29,7 @@ def mock_mongo():
     async def find_one(query):
         if inserted.get("doc"):
             d = inserted["doc"].copy()
-            d["nombre_objeto_s3"] = "obj123"
+            d["id_archivo"] = "65a1b2c3d4e5f60718293a4b"
             d["nombre_archivo_original"] = "test.wav"
             return d
         return None
@@ -37,32 +37,32 @@ def mock_mongo():
     async def update_one(*args, **kwargs):
         return None
 
+    async def delete_one(*args, **kwargs):
+        return None
+
     col = MagicMock()
     col.insert_one = insert_one
     col.find_one = find_one
     col.update_one = update_one
+    col.delete_one = delete_one
     with patch.object(audio_main, "coleccion_audios", col):
         yield col
 
 
 @pytest.fixture
-def mock_minio():
-    with patch.object(audio_main, "cliente_minio") as m:
-        client = MagicMock()
-        client.bucket_exists.return_value = True
-        client.put_object.return_value = None
-        client.get_object.return_value = MagicMock(
-            read=MagicMock(return_value=b"fake"),
-            close=MagicMock(),
-            release_conn=MagicMock(),
-        )
-        client.remove_object.return_value = None
-        m.return_value = client
-        yield client
+def mock_gridfs():
+    flujo = MagicMock(read=AsyncMock(return_value=b"fake"))
+    bucket = MagicMock(
+        upload_from_stream=AsyncMock(return_value="65a1b2c3d4e5f60718293a4b"),
+        open_download_stream=AsyncMock(return_value=flujo),
+        delete=AsyncMock(return_value=None),
+    )
+    with patch.object(audio_main, "bucket_archivos", bucket):
+        yield bucket
 
 
 @pytest.fixture
-def client(mock_mongo, mock_minio):
+def client(mock_mongo, mock_gridfs):
     with TestClient(audio_main.app) as c:
         yield c
 
@@ -105,3 +105,23 @@ def test_subir_audio(client, token):
 def test_listar_sin_token(client):
     r = client.get("/api/v1/audio/usuario/listar")
     assert r.status_code == 403
+
+
+def test_descargar_y_eliminar_usan_gridfs(client, token, mock_gridfs):
+    cabeceras = {"Authorization": f"Bearer {token}"}
+    subida = client.post(
+        "/api/v1/audio/subir",
+        headers=cabeceras,
+        files={"archivo": ("../grabacion.wav", BytesIO(b"audio"), "audio/wav")},
+    )
+    id_audio = subida.json()["id_audio"]
+    mock_gridfs.upload_from_stream.assert_awaited()
+
+    descarga = client.get(f"/api/v1/audio/{id_audio}/descargar", headers=cabeceras)
+    assert descarga.status_code == 200
+    assert descarga.content == b"fake"
+    assert "/" not in descarga.headers["content-disposition"].split("filename=")[1]
+
+    borrado = client.delete(f"/api/v1/audio/{id_audio}", headers=cabeceras)
+    assert borrado.status_code == 200
+    mock_gridfs.delete.assert_awaited()

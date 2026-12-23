@@ -56,26 +56,6 @@ services:
     networks:
       - project-parallel-network
 
-  minio:
-    image: minio/minio:latest
-    container_name: project-parallel-minio
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${MINIO_USER:-admin}
-      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:-dev_password_123}
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    volumes:
-      - minio_data:/data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 30s
-      timeout: 20s
-      retries: 3
-    networks:
-      - project-parallel-network
-
   # ==================== MICROSERVICIOS ====================
 
   servicio-autenticacion:
@@ -122,17 +102,11 @@ services:
     container_name: servicio-audio
     environment:
       URL_MONGODB: mongodb://mongodb:27017
-      ENDPOINT_MINIO: minio:9000
-      CLAVE_ACCESO_MINIO: ${MINIO_USER:-admin}
-      CLAVE_SECRETA_MINIO: ${MINIO_PASSWORD:-dev_password_123}
-      MINIO_SEGURO: "false"
       SECRETO_JWT: ${JWT_SECRET?JWT_SECRET is required}
     ports:
       - "8003:8003"
     depends_on:
       mongodb:
-        condition: service_healthy
-      minio:
         condition: service_healthy
     restart: unless-stopped
     volumes:
@@ -186,8 +160,6 @@ volumes:
   mongo_data:
     driver: local
   redis_data:
-    driver: local
-  minio_data:
     driver: local
   whisper_models:
     driver: local

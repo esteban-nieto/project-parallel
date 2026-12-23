@@ -14,7 +14,7 @@
 
 ---
 
-Sistema para que el personal de ambulancia registre historias clínicas. Cuatro microservicios en FastAPI detrás de un gateway Nginx, con almacenamiento en PostgreSQL, MongoDB, Redis y MinIO, y un frontend en React.
+Sistema para que el personal de ambulancia registre historias clínicas. Cuatro microservicios en FastAPI detrás de un gateway Nginx, con almacenamiento en PostgreSQL, MongoDB (los audios en GridFS) y Redis, y un frontend en React.
 
 ## Servicios
 

@@ -13,9 +13,10 @@ import os
 import uuid
 from datetime import datetime, timezone
 import asyncio
-from motor.motor_asyncio import AsyncIOMotorClient
-from minio import Minio
-from minio.error import S3Error
+from bson import ObjectId
+from bson.errors import InvalidId
+from gridfs.errors import NoFile
+from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorGridFSBucket
 import whisper
 import tempfile
 import io
@@ -28,11 +29,6 @@ load_dotenv(dotenv_path=Path(__file__).resolve().parents[2] / ".env")
 
 # ==================== CONFIGURACIÓN ====================
 URL_MONGODB = os.getenv("URL_MONGODB", os.getenv("MONGODB_URL", "mongodb://localhost:27017"))
-ENDPOINT_MINIO = os.getenv("ENDPOINT_MINIO", os.getenv("MINIO_ENDPOINT", "localhost:9000"))
-CLAVE_ACCESO_MINIO = os.getenv("CLAVE_ACCESO_MINIO", os.getenv("MINIO_USER", "admin"))
-CLAVE_SECRETA_MINIO = os.getenv("CLAVE_SECRETA_MINIO", os.getenv("MINIO_PASSWORD", "password"))
-BUCKET_MINIO = "archivos-audio"
-MINIO_SEGURO = os.getenv("MINIO_SEGURO", os.getenv("MINIO_SECURE", "False")).lower() == "true"
 SECRETO_JWT = os.getenv("SECRETO_JWT", os.getenv("JWT_SECRET", ""))
 WHISPER_MODELO = os.getenv("WHISPER_MODELO", "tiny")
 WHISPER_IDIOMA = os.getenv("WHISPER_IDIOMA", "es")
@@ -68,21 +64,8 @@ cliente_mongo = AsyncIOMotorClient(URL_MONGODB)
 bd = cliente_mongo.project_parallel
 coleccion_audios = bd.audios
 
-# Cliente MinIO
-cliente_minio = Minio(
-    ENDPOINT_MINIO,
-    access_key=CLAVE_ACCESO_MINIO,
-    secret_key=CLAVE_SECRETA_MINIO,
-    secure=MINIO_SEGURO
-)
-
-# Asegurar que el bucket existe
-try:
-    if not cliente_minio.bucket_exists(BUCKET_MINIO):
-        cliente_minio.make_bucket(BUCKET_MINIO)
-        print(f"✅ Bucket '{BUCKET_MINIO}' creado exitosamente")
-except S3Error as e:
-    print(f"⚠️ Error configurando MinIO: {e}")
+# Los archivos de audio se guardan en MongoDB con GridFS
+bucket_archivos = AsyncIOMotorGridFSBucket(bd, bucket_name="archivos_audio")
 
 # Modelo Whisper (se carga una vez al inicio)
 print("🔄 Cargando modelo Whisper...")
@@ -138,36 +121,32 @@ def verificar_token(authorization: Optional[str] = Header(None)) -> dict:
     except Exception:
         raise HTTPException(status_code=401, detail="Error de autenticación")
 
-async def guardar_en_minio(
+async def guardar_archivo(
     contenido_archivo: bytes,
     nombre_archivo: str,
     content_type: str = "application/octet-stream",
 ) -> str:
-    """Subir archivo a MinIO y retornar nombre del objeto"""
-    nombre_objeto = f"{uuid.uuid4()}_{nombre_archivo}"
-    
-    try:
-        cliente_minio.put_object(
-            BUCKET_MINIO,
-            nombre_objeto,
-            io.BytesIO(contenido_archivo),
-            length=len(contenido_archivo),
-            content_type=content_type or "application/octet-stream",
-        )
-        return nombre_objeto
-    except S3Error as e:
-        raise HTTPException(status_code=500, detail=f"Error en MinIO: {str(e)}")
+    """Guardar el audio en GridFS y retornar su id"""
+    id_archivo = await bucket_archivos.upload_from_stream(
+        nombre_archivo or "audio",
+        contenido_archivo,
+        metadata={"content_type": content_type or "application/octet-stream"},
+    )
+    return str(id_archivo)
 
-async def obtener_de_minio(nombre_objeto: str) -> bytes:
-    """Descargar archivo desde MinIO"""
+async def obtener_archivo(id_archivo: str) -> bytes:
+    """Leer el audio desde GridFS"""
     try:
-        respuesta = cliente_minio.get_object(BUCKET_MINIO, nombre_objeto)
-        datos = respuesta.read()
-        respuesta.close()
-        respuesta.release_conn()
-        return datos
-    except S3Error as e:
-        raise HTTPException(status_code=404, detail=f"Audio no encontrado: {str(e)}")
+        flujo = await bucket_archivos.open_download_stream(ObjectId(id_archivo))
+        return await flujo.read()
+    except (NoFile, InvalidId):
+        raise HTTPException(status_code=404, detail="Audio no encontrado")
+
+async def eliminar_archivo(id_archivo: str) -> None:
+    try:
+        await bucket_archivos.delete(ObjectId(id_archivo))
+    except (NoFile, InvalidId):
+        pass
 
 def limpiar_transcripcion(texto: str) -> str:
     """Limpiar transcripción de muletillas y normalizar"""
@@ -214,8 +193,7 @@ async def transcribir_audio(id_audio: str):
         if not doc_audio:
             raise Exception("Documento de audio no encontrado")
         
-        # Descargar desde MinIO
-        bytes_audio = await obtener_de_minio(doc_audio["nombre_objeto_s3"])
+        bytes_audio = await obtener_archivo(doc_audio["id_archivo"])
         
         # Guardar en archivo temporal para Whisper
         _, ext = os.path.splitext(doc_audio.get("nombre_archivo_original", ""))
@@ -297,10 +275,7 @@ async def verificar_salud():
         # Verificar MongoDB
         await bd.command("ping")
         
-        # Verificar MinIO
-        cliente_minio.bucket_exists(BUCKET_MINIO)
-        
-        return respuesta_ok({"estado": "saludable", "mongodb": "ok", "minio": "ok", "modelo_whisper": "cargado"})
+        return respuesta_ok({"estado": "saludable", "mongodb": "ok", "modelo_whisper": "cargado"})
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"No saludable: {str(e)}")
 
@@ -328,8 +303,7 @@ async def subir_audio(
     # Generar ID único
     id_audio = str(uuid.uuid4())
     
-    # Subir a MinIO
-    nombre_objeto = await guardar_en_minio(contenido, archivo.filename, archivo.content_type or "application/octet-stream")
+    id_archivo = await guardar_archivo(contenido, archivo.filename, archivo.content_type or "application/octet-stream")
     
     # Crear documento en MongoDB
     doc_audio = {
@@ -337,8 +311,7 @@ async def subir_audio(
         "id_usuario": int(datos_usuario.get("sub")),
         "usuario": datos_usuario.get("usuario"),
         "nombre_archivo_original": archivo.filename,
-        "nombre_objeto_s3": nombre_objeto,
-        "bucket_s3": BUCKET_MINIO,
+        "id_archivo": id_archivo,
         "tamano_bytes": len(contenido),
         "tipo_contenido": archivo.content_type,
         "estado": "pendiente",
@@ -398,14 +371,13 @@ async def descargar_audio(
     if doc_audio["id_usuario"] != int(datos_usuario.get("sub")):
         raise HTTPException(status_code=403, detail="No autorizado")
     
-    # Descargar desde MinIO
-    bytes_audio = await obtener_de_minio(doc_audio["nombre_objeto_s3"])
+    bytes_audio = await obtener_archivo(doc_audio["id_archivo"])
     
     return StreamingResponse(
         io.BytesIO(bytes_audio),
         media_type=doc_audio.get("tipo_contenido", "audio/wav"),
         headers={
-            "Content-Disposition": f'attachment; filename="{doc_audio["nombre_archivo_original"]}"'
+            "Content-Disposition": f'attachment; filename="{re.sub(r"[^\w.\- ]", "_", doc_audio.get("nombre_archivo_original") or "audio")}"'
         }
     )
 
@@ -425,11 +397,7 @@ async def eliminar_audio(
     if doc_audio["id_usuario"] != int(datos_usuario.get("sub")):
         raise HTTPException(status_code=403, detail="No autorizado")
     
-    # Eliminar de MinIO
-    try:
-        cliente_minio.remove_object(BUCKET_MINIO, doc_audio["nombre_objeto_s3"])
-    except S3Error:
-        pass  # Ya eliminado o no existe
+    await eliminar_archivo(doc_audio["id_archivo"])
     
     # Eliminar de MongoDB
     await coleccion_audios.delete_one({"_id": id_audio})

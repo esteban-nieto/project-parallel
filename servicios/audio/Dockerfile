@@ -11,7 +11,8 @@ RUN apt-get update && apt-get install -y \
 RUN pip install --upgrade pip setuptools wheel
 COPY requirements.txt .
 # Instalar dependencias base primero, luego whisper con build isolation deshabilitado
-RUN pip install --no-cache-dir fastapi uvicorn pydantic PyJWT motor pymongo minio python-multipart python-dotenv numpy sounddevice torch torchaudio && \
+RUN grep -v "^openai-whisper" requirements.txt > base.txt && \
+    pip install --no-cache-dir -r base.txt && \
     PIP_BUILD_ISOLATION=0 pip install --no-cache-dir openai-whisper==20231117
 
 COPY main.py .

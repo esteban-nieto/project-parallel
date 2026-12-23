@@ -21,10 +21,6 @@ DB_PASSWORD=tu_password_seguro_aqui
 # JWT
 JWT_SECRET=tu_secreto_jwt_muy_seguro_aqui
 
-# MinIO
-MINIO_USER=admin
-MINIO_PASSWORD=tu_password_minio
-
 # Gemini API (opcional, para servicio IA)
 GEMINI_API_KEY=tu_api_key_de_gemini
 
@@ -43,7 +39,6 @@ Esto levanta:
 - PostgreSQL (puerto 5432)
 - MongoDB (puerto 27017)
 - Redis (puerto 6379)
-- MinIO (puertos 9000, 9001)
 - 4 microservicios (puertos 8001-8004)
 - Nginx Gateway (puerto 80)
 
@@ -101,7 +96,6 @@ Abre http://localhost:5173
 - PostgreSQL corriendo
 - MongoDB corriendo
 - Redis corriendo
-- MinIO corriendo (o usar S3)
 
 ### Configurar .env
 
@@ -109,9 +103,6 @@ Abre http://localhost:5173
 URL_BASE_DATOS=postgresql://user:pass@localhost:5432/project_parallel
 URL_REDIS=redis://localhost:6379/0
 URL_MONGODB=mongodb://localhost:27017
-ENDPOINT_MINIO=localhost:9000
-CLAVE_ACCESO_MINIO=admin
-CLAVE_SECRETA_MINIO=password
 SECRETO_JWT=tu_secreto
 CLAVE_API_GEMINI=tu_api_key
 ```

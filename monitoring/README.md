@@ -23,7 +23,6 @@ En producción define al menos:
 
 - `DB_PASSWORD`
 - `JWT_SECRET`
-- `MINIO_USER` / `MINIO_PASSWORD`
 - `GRAFANA_ADMIN_PASSWORD`
 
 Opcional: `GEMINI_API_KEY` para el servicio de IA.
