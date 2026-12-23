@@ -279,7 +279,7 @@ services:
   # ==================== MONITOREO ====================
 
   prometheus:
-    image: prom/prometheus:v2.48.0
+    image: prom/prometheus:v3.17.0
     container_name: project-parallel-prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -305,7 +305,7 @@ services:
       - project-parallel-network
 
   blackbox-exporter:
-    image: prom/blackbox-exporter:v0.24.0
+    image: prom/blackbox-exporter:v0.30.0
     container_name: project-parallel-blackbox
     ports:
       - "127.0.0.1:9115:9115"
@@ -316,7 +316,7 @@ services:
       - project-parallel-network
 
   grafana:
-    image: grafana/grafana:10.2.3
+    image: grafana/grafana:13.0.16
     container_name: project-parallel-grafana
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
