@@ -834,7 +834,8 @@ async def verificar_salud():
         gemini_ok = bool(CLAVE_API_GEMINI)
         return respuesta_ok({"estado": "saludable", "mongodb": "ok", "gemini_configurado": gemini_ok})
     except Exception as e:
-        raise HTTPException(status_code=503, detail=str(e))
+        print(f"❌ Salud: {e}")
+        raise HTTPException(status_code=503, detail="Servicio no saludable")
 
 @app.post("/api/v1/ia/analizar", tags=["Análisis IA"])
 async def analizar_texto(

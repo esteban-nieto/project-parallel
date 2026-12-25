@@ -242,12 +242,12 @@ async def raiz(datos_usuario: Dict[str, Any] = Depends(verificar_token)) -> Dict
 async def verificar_salud() -> Dict[str, Any]:
     """Verificación de salud del servicio"""
     try:
-        bd = SesionLocal()
-        bd.execute(text("SELECT 1"))
-        bd.close()
+        with SesionLocal() as bd:
+            bd.execute(text("SELECT 1"))
         return respuesta_ok({"estado": "saludable", "base_datos": "ok"})
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"No saludable: {str(e)}")
+        print(f"Salud: {e}")
+        raise HTTPException(status_code=503, detail="Servicio no saludable")
 
 @app.post("/api/v1/historias", status_code=201, tags=["Historias"])
 async def crear_historia(

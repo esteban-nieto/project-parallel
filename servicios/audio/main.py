@@ -321,7 +321,8 @@ async def verificar_salud():
         
         return respuesta_ok({"estado": "saludable", "mongodb": "ok", "modelo_whisper": "cargado"})
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"No saludable: {str(e)}")
+        print(f"❌ Salud: {e}")
+        raise HTTPException(status_code=503, detail="Servicio no saludable")
 
 @app.post("/api/v1/audio/subir", tags=["Audio"])
 async def subir_audio(

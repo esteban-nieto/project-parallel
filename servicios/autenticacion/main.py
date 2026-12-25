@@ -284,18 +284,18 @@ async def verificar_salud() -> Dict[str, Any]:
     """Verificación de salud del servicio"""
     try:
         # Verificar BD
-        bd = SesionLocal()
-        bd.execute(text("SELECT 1"))
-        bd.close()
+        with SesionLocal() as bd:
+            bd.execute(text("SELECT 1"))
         
         # Verificar Redis
         cliente_redis.ping()  # type: ignore[reportUnknownMemberType]
         
         return respuesta_ok({"estado": "saludable", "base_datos": "ok", "redis": "ok", "timestamp": datetime.now(timezone.utc).isoformat()})
     except Exception as e:
+        print(f"Salud: {e}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Servicio no saludable: {str(e)}"
+            detail="Servicio no saludable"
         )
 
 @app.post("/api/v1/auth/registro", status_code=status.HTTP_201_CREATED, tags=["Autenticación"])
