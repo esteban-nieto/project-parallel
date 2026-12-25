@@ -6,7 +6,7 @@ CRUD completo de historias clínicas con estados y búsquedas
 
 from fastapi import FastAPI, HTTPException, Depends, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List, Dict, Any, Mapping, cast
 from datetime import datetime, timezone
 from sqlalchemy import create_engine, Integer, String, Text, DateTime, text
@@ -80,31 +80,41 @@ class HistoriaClinica(Base):
 Base.metadata.create_all(bind=motor)
 
 # ==================== ESQUEMAS PYDANTIC ====================
+# Los límites siguen el tamaño de las columnas; los campos Text se acotan para no recibir cuerpos enormes.
+MAX_TEXTO = 20000
+
 class CrearHistoria(BaseModel):
-    paciente: str = Field(..., min_length=3, description="Nombre del paciente")
+    paciente: str = Field(..., min_length=3, max_length=200, description="Nombre del paciente")
     edad: int = Field(..., ge=0, le=150, description="Edad del paciente")
-    motivo: str = Field(..., min_length=10, description="Motivo de atención")
-    diagnostico: Optional[str] = Field(None, description="Diagnóstico o impresión diagnóstica")
-    tratamiento: Optional[str] = Field(None, description="Tratamiento realizado")
-    id_audio: Optional[str] = Field(None, description="ID del audio asociado")
-    transcripcion: Optional[str] = Field(None, description="Transcripción del audio")
-    texto_corregido: Optional[str] = Field(None, description="Texto corregido por IA")
-    ubicacion: Optional[str] = Field(None, description="Ubicación del incidente")
-    signos_vitales: Optional[str] = Field(None, description="Signos vitales del paciente")
-    observaciones: Optional[str] = Field(None, description="Observaciones adicionales")
+    motivo: str = Field(..., min_length=10, max_length=MAX_TEXTO, description="Motivo de atención")
+    diagnostico: Optional[str] = Field(None, max_length=MAX_TEXTO, description="Diagnóstico o impresión diagnóstica")
+    tratamiento: Optional[str] = Field(None, max_length=MAX_TEXTO, description="Tratamiento realizado")
+    id_audio: Optional[str] = Field(None, max_length=100, description="ID del audio asociado")
+    transcripcion: Optional[str] = Field(None, max_length=MAX_TEXTO, description="Transcripción del audio")
+    texto_corregido: Optional[str] = Field(None, max_length=MAX_TEXTO, description="Texto corregido por IA")
+    ubicacion: Optional[str] = Field(None, max_length=200, description="Ubicación del incidente")
+    signos_vitales: Optional[str] = Field(None, max_length=MAX_TEXTO, description="Signos vitales del paciente")
+    observaciones: Optional[str] = Field(None, max_length=MAX_TEXTO, description="Observaciones adicionales")
 
 class ActualizarHistoria(BaseModel):
-    paciente: Optional[str] = None
+    paciente: Optional[str] = Field(None, min_length=3, max_length=200)
     edad: Optional[int] = Field(None, ge=0, le=150)
-    motivo: Optional[str] = None
-    diagnostico: Optional[str] = None
-    tratamiento: Optional[str] = None
-    id_audio: Optional[str] = None
-    transcripcion: Optional[str] = None
-    texto_corregido: Optional[str] = None
-    ubicacion: Optional[str] = None
-    signos_vitales: Optional[str] = None
-    observaciones: Optional[str] = None
+    motivo: Optional[str] = Field(None, min_length=10, max_length=MAX_TEXTO)
+    diagnostico: Optional[str] = Field(None, max_length=MAX_TEXTO)
+    tratamiento: Optional[str] = Field(None, max_length=MAX_TEXTO)
+    id_audio: Optional[str] = Field(None, max_length=100)
+    transcripcion: Optional[str] = Field(None, max_length=MAX_TEXTO)
+    texto_corregido: Optional[str] = Field(None, max_length=MAX_TEXTO)
+    ubicacion: Optional[str] = Field(None, max_length=200)
+    signos_vitales: Optional[str] = Field(None, max_length=MAX_TEXTO)
+    observaciones: Optional[str] = Field(None, max_length=MAX_TEXTO)
+
+    @field_validator("paciente", "edad", "motivo")
+    @classmethod
+    def campo_obligatorio_no_nulo(cls, valor: Any) -> Any:
+        if valor is None:
+            raise ValueError("Este campo es obligatorio y no puede quedar vacío")
+        return valor
 
 class ActualizarEstado(BaseModel):
     estado: str = Field(..., pattern="^(incompleta|completa)$", description="Estado de la historia")
@@ -204,6 +214,19 @@ def extraer_id_usuario(payload: Mapping[str, Any]) -> int:
     except (TypeError, ValueError):
         raise HTTPException(status_code=401, detail="Token inválido")
 
+def obtener_historia_propia(bd: Session, consecutivo: str, datos_usuario: Mapping[str, Any]) -> HistoriaClinica:
+    # Responder 404 también cuando es de otro usuario evita confirmar que el consecutivo existe
+    historia = bd.query(HistoriaClinica).filter(
+        HistoriaClinica.consecutivo == consecutivo,
+        HistoriaClinica.id_usuario == extraer_id_usuario(datos_usuario),
+    ).first()
+    if not historia:
+        raise HTTPException(status_code=404, detail="Historia no encontrada")
+    return historia
+
+def escapar_like(valor: str) -> str:
+    return valor.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
 # ==================== ENDPOINTS ====================
 
 @app.get("/", tags=["General"])
@@ -263,7 +286,7 @@ async def crear_historia(
 @app.get("/api/v1/historias", tags=["Historias"])
 async def listar_historias(
     estado: Optional[str] = Query(None, pattern="^(incompleta|completa)$"),
-    paciente: Optional[str] = Query(None, description="Buscar por nombre de paciente"),
+    paciente: Optional[str] = Query(None, max_length=200, description="Buscar por nombre de paciente"),
     fecha_desde: Optional[datetime] = Query(None, description="Fecha inicio (YYYY-MM-DD)"),
     fecha_hasta: Optional[datetime] = Query(None, description="Fecha fin (YYYY-MM-DD)"),
     pagina: int = Query(1, ge=1, description="Número de página"),
@@ -283,7 +306,7 @@ async def listar_historias(
         query = query.filter(HistoriaClinica.estado == estado)
     
     if paciente:
-        query = query.filter(HistoriaClinica.paciente.ilike(f"%{paciente}%"))
+        query = query.filter(HistoriaClinica.paciente.ilike(f"%{escapar_like(paciente)}%", escape="\\"))
     
     if fecha_desde:
         query = query.filter(HistoriaClinica.fecha_creacion >= fecha_desde)
@@ -308,16 +331,7 @@ async def obtener_historia(
 ):
     """Obtener historia clínica por consecutivo"""
     
-    historia = bd.query(HistoriaClinica).filter(
-        HistoriaClinica.consecutivo == consecutivo
-    ).first()
-    
-    if not historia:
-        raise HTTPException(status_code=404, detail="Historia no encontrada")
-    
-    # Verificar que el usuario sea dueño
-    if historia.id_usuario != extraer_id_usuario(datos_usuario):
-        raise HTTPException(status_code=403, detail="No autorizado")
+    historia = obtener_historia_propia(bd, consecutivo, datos_usuario)
     
     return respuesta_ok(RespuestaHistoria.model_validate(historia).model_dump())
 
@@ -330,15 +344,7 @@ async def actualizar_historia(
 ):
     """Actualizar historia clínica"""
     
-    historia = bd.query(HistoriaClinica).filter(
-        HistoriaClinica.consecutivo == consecutivo
-    ).first()
-    
-    if not historia:
-        raise HTTPException(status_code=404, detail="Historia no encontrada")
-    
-    if historia.id_usuario != extraer_id_usuario(datos_usuario):
-        raise HTTPException(status_code=403, detail="No autorizado")
+    historia = obtener_historia_propia(bd, consecutivo, datos_usuario)
     
     # Actualizar campos proporcionados
     datos_actualizacion = datos.model_dump(exclude_unset=True)
@@ -359,15 +365,7 @@ async def actualizar_estado_historia(
 ):
     """Actualizar estado de historia clínica"""
     
-    historia = bd.query(HistoriaClinica).filter(
-        HistoriaClinica.consecutivo == consecutivo
-    ).first()
-    
-    if not historia:
-        raise HTTPException(status_code=404, detail="Historia no encontrada")
-    
-    if historia.id_usuario != extraer_id_usuario(datos_usuario):
-        raise HTTPException(status_code=403, detail="No autorizado")
+    historia = obtener_historia_propia(bd, consecutivo, datos_usuario)
     
     historia.estado = datos_estado.estado
     
@@ -388,15 +386,7 @@ async def eliminar_historia(
 ):
     """Eliminar historia clínica"""
     
-    historia = bd.query(HistoriaClinica).filter(
-        HistoriaClinica.consecutivo == consecutivo
-    ).first()
-    
-    if not historia:
-        raise HTTPException(status_code=404, detail="Historia no encontrada")
-    
-    if historia.id_usuario != extraer_id_usuario(datos_usuario):
-        raise HTTPException(status_code=403, detail="No autorizado")
+    historia = obtener_historia_propia(bd, consecutivo, datos_usuario)
     
     bd.delete(historia)
     bd.commit()
