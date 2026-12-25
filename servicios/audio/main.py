@@ -209,6 +209,8 @@ def limpiar_transcripcion(texto: str) -> str:
     # Normalizar espacios
     texto = re.sub(r"\s+", " ", texto)
     texto = re.sub(r"\s+([.,!?;:])", r"\1", texto)
+    # Al quitar una muletilla entre comas quedaba ",,"
+    texto = re.sub(r"([,;:])(?:\s*[,;:])+", r"\1", texto)
     texto = texto.strip()
     
     # Capitalizar primera letra
