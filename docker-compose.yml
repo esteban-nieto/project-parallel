@@ -152,7 +152,7 @@ services:
     networks:
       - project-parallel-network
 
-# ==================== VOLÃšMENES ====================
+# ==================== VOLÚMENES ====================
 
 volumes:
   postgres_data:

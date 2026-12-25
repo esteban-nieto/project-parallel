@@ -156,7 +156,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-def respuesta_ok(datos: Any, mensaje: str = "Operaci?n exitosa") -> Dict[str, Any]:
+def respuesta_ok(datos: Any, mensaje: str = "Operación exitosa") -> Dict[str, Any]:
     return {"estado": "ok", "datos": datos, "mensaje": mensaje}
 
 # ==================== DEPENDENCIAS ====================

@@ -92,7 +92,7 @@ class RespuestaEstadoAudio(BaseModel):
 class SolicitudTranscripcion(BaseModel):
     id_audio: str = Field(..., description="ID del audio a transcribir")
 
-def respuesta_ok(datos, mensaje: str = "Operaci?n exitosa") -> dict:
+def respuesta_ok(datos, mensaje: str = "Operación exitosa") -> dict:
     return {"estado": "ok", "datos": datos, "mensaje": mensaje
     }
 

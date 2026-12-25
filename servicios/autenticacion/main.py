@@ -125,7 +125,7 @@ app.add_middleware(
 
 seguridad = HTTPBearer()
 
-def respuesta_ok(datos: Any, mensaje: str = "Operaci?n exitosa") -> Dict[str, Any]:
+def respuesta_ok(datos: Any, mensaje: str = "Operación exitosa") -> Dict[str, Any]:
     return {"estado": "ok", "datos": datos, "mensaje": mensaje}
 
 # ==================== DEPENDENCIAS ====================
@@ -180,14 +180,14 @@ def extraer_id_usuario(payload: Mapping[str, Any]) -> int:
     if id_usuario is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Payload de token invÃ¡lido"
+            detail="Payload de token inválido"
         )
     try:
         return int(id_usuario)
     except (TypeError, ValueError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Payload de token invÃ¡lido"
+            detail="Payload de token inválido"
         )
 
 def agregar_a_lista_negra(token: str, expira_en: int):
@@ -392,7 +392,7 @@ async def cerrar_sesion(
     if not isinstance(exp_value, (int, float)):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token invÃ¡lido"
+            detail="Token inválido"
         )
     exp = float(exp_value)
     ahora = datetime.now(timezone.utc).timestamp()
