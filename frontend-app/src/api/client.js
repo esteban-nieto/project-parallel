@@ -2,6 +2,12 @@ const getBaseUrl = () => import.meta.env.VITE_API_BASE_URL || ''
 
 const getToken = () => localStorage.getItem('pp_token') || ''
 
+const mensajeDeError = (data) => {
+  const detalle = data?.detail
+  if (Array.isArray(detalle)) return detalle.map((d) => d?.msg).filter(Boolean).join('. ')
+  return detalle || data?.mensaje || data?.message || (typeof data === 'string' ? data : '') || 'Error'
+}
+
 export async function api(path, options = {}) {
   const url = `${getBaseUrl()}${path}`
   const headers = { ...options.headers }
@@ -15,10 +21,14 @@ export async function api(path, options = {}) {
     : await res.text()
 
   if (!res.ok) {
-    const err = new Error(data?.detail || data?.message || String(data) || 'Error')
+    const err = new Error(mensajeDeError(data))
     err.status = res.status
     err.data = data
     throw err
+  }
+  // Los servicios responden { estado, datos, mensaje }; las páginas trabajan con datos
+  if (data && typeof data === 'object' && data.estado === 'ok' && 'datos' in data) {
+    return data.datos
   }
   return data
 }
@@ -51,21 +61,21 @@ export const historiasApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }),
-  obtener: (consecutivo) => api(`/api/v1/historias/${consecutivo}`),
+  obtener: (consecutivo) => api(`/api/v1/historias/${encodeURIComponent(consecutivo)}`),
   actualizar: (consecutivo, body) =>
-    api(`/api/v1/historias/${consecutivo}`, {
+    api(`/api/v1/historias/${encodeURIComponent(consecutivo)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }),
   actualizarEstado: (consecutivo, estado) =>
-    api(`/api/v1/historias/${consecutivo}/estado`, {
+    api(`/api/v1/historias/${encodeURIComponent(consecutivo)}/estado`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ estado }),
     }),
   eliminar: (consecutivo) =>
-    api(`/api/v1/historias/${consecutivo}`, { method: 'DELETE' }),
+    api(`/api/v1/historias/${encodeURIComponent(consecutivo)}`, { method: 'DELETE' }),
   estadisticas: () => api('/api/v1/historias/estadisticas/resumen'),
 }
 
@@ -75,7 +85,7 @@ export const audioApi = {
     form.append('archivo', file)
     return api('/api/v1/audio/subir', { method: 'POST', body: form })
   },
-  estado: (idAudio) => api(`/api/v1/audio/${idAudio}/estado`),
+  estado: (idAudio) => api(`/api/v1/audio/${encodeURIComponent(idAudio)}/estado`),
   listar: (limite = 50) =>
     api(`/api/v1/audio/usuario/listar?limite=${limite}`),
 }
