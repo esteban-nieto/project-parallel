@@ -261,7 +261,7 @@ async def verificar_salud() -> Dict[str, Any]:
             detail=f"Servicio no saludable: {str(e)}"
         )
 
-@app.post("/api/v1/auth/registro", response_model=RespuestaUsuario, status_code=status.HTTP_201_CREATED, tags=["Autenticación"])
+@app.post("/api/v1/auth/registro", status_code=status.HTTP_201_CREATED, tags=["Autenticación"])
 async def registrar_usuario(datos_usuario: RegistroUsuario, bd: Session = Depends(obtener_bd)):
     """Registrar nuevo usuario en el sistema"""
     
@@ -301,7 +301,7 @@ async def registrar_usuario(datos_usuario: RegistroUsuario, bd: Session = Depend
     
     return respuesta_ok(RespuestaUsuario.model_validate(nuevo_usuario).model_dump(), "Usuario registrado")
 
-@app.post("/api/v1/auth/login", response_model=RespuestaToken, tags=["Autenticación"])
+@app.post("/api/v1/auth/login", tags=["Autenticación"])
 async def iniciar_sesion(credenciales: LoginUsuario, bd: Session = Depends(obtener_bd)) -> Dict[str, Any]:
     """Iniciar sesión y obtener tokens JWT"""
     
@@ -335,7 +335,7 @@ async def iniciar_sesion(credenciales: LoginUsuario, bd: Session = Depends(obten
     
     return respuesta_ok({"token_acceso": token_acceso, "token_refresco": token_refresco, "tipo_token": "bearer", "expira_en": MINUTOS_EXPIRACION_TOKEN_ACCESO * 60}, "Login exitoso")
 
-@app.post("/api/v1/auth/refrescar", response_model=RespuestaToken, tags=["Autenticación"])
+@app.post("/api/v1/auth/refrescar", tags=["Autenticación"])
 async def refrescar_token(
     credenciales: HTTPAuthorizationCredentials = Depends(seguridad),
     bd: Session = Depends(obtener_bd)
@@ -404,7 +404,7 @@ async def cerrar_sesion(
     return {"mensaje": "Sesión cerrada exitosamente"}
 
 @app.get("/api/v1/auth/yo", tags=["Usuarios"])
-async def obtener_info_usuario_actual(usuario_actual: Usuario = Depends(obtener_usuario_actual)) -> RespuestaUsuario:
+async def obtener_info_usuario_actual(usuario_actual: Usuario = Depends(obtener_usuario_actual)) -> Dict[str, Any]:
     """Obtener información del usuario autenticado actual"""
     return respuesta_ok(RespuestaUsuario.model_validate(usuario_actual).model_dump())
 

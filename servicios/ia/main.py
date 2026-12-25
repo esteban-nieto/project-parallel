@@ -825,7 +825,7 @@ async def verificar_salud():
     except Exception as e:
         raise HTTPException(status_code=503, detail=str(e))
 
-@app.post("/api/v1/ia/analizar", response_model=RespuestaAnalisis, tags=["Análisis IA"])
+@app.post("/api/v1/ia/analizar", tags=["Análisis IA"])
 async def analizar_texto(
     solicitud: SolicitudAnalisis,
     datos_usuario: dict = Depends(verificar_token)
