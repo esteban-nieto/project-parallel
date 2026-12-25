@@ -236,7 +236,7 @@ async function esperarTranscripcion(idAudio) {
   setAudioStatus("Transcribiendo…");
   const maxIntentos = 30;
   for (let i = 0; i < maxIntentos; i += 1) {
-    const data = await apiFetchService("audio", `/api/v1/audio/${idAudio}/estado`);
+    const data = await apiFetchService("audio", `/api/v1/audio/${encodeURIComponent(idAudio)}/estado`);
     if (data.estado === "completado" && data.transcripcion) {
       writeResponse(els.audioResponse, data);
       await analizarTextoIA(data.transcripcion, false);
@@ -442,11 +442,13 @@ function renderHistorias(items) {
   items.forEach((historia) => {
     const div = document.createElement("div");
     div.className = "list-item";
-    div.innerHTML = `
-      <h4>${historia.consecutivo} · ${historia.paciente}</h4>
-      <p>${historia.motivo || "Sin motivo"} · Estado: ${historia.estado}</p>
-      <p>${historia.fecha_creacion}</p>
-    `;
+    const titulo = document.createElement("h4");
+    titulo.textContent = `${historia.consecutivo} · ${historia.paciente}`;
+    const detalle = document.createElement("p");
+    detalle.textContent = `${historia.motivo || "Sin motivo"} · Estado: ${historia.estado}`;
+    const fecha = document.createElement("p");
+    fecha.textContent = historia.fecha_creacion;
+    div.append(titulo, detalle, fecha);
     els.histList.appendChild(div);
   });
 }
@@ -521,7 +523,7 @@ els.btnEstadoAudio.addEventListener("click", async () => {
     return;
   }
   try {
-    const data = await apiFetchService("audio", `/api/v1/audio/${id}/estado`);
+    const data = await apiFetchService("audio", `/api/v1/audio/${encodeURIComponent(id)}/estado`);
     writeResponse(els.audioResponse, data);
   } catch (err) {
     writeError(els.audioResponse, err);
@@ -538,7 +540,7 @@ els.btnDescargarAudio.addEventListener("click", () => {
 });
 
 async function descargarAudio(id) {
-  const response = await fetch(`${resolveBase("audio")}/api/v1/audio/${id}/descargar`, {
+  const response = await fetch(`${resolveBase("audio")}/api/v1/audio/${encodeURIComponent(id)}/descargar`, {
     headers: {
       Authorization: `Bearer ${state.token}`,
     },
@@ -551,7 +553,7 @@ async function descargarAudio(id) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `audio-${id}.bin`;
+  anchor.download = `audio-${id.replace(/[^\w-]/g, "_")}.bin`;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();

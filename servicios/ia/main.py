@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
 import google.generativeai as genai
+import asyncio
 import json
 import re
 from datetime import datetime, timezone
@@ -88,9 +89,12 @@ coleccion_cache_ia = bd.cache_ia
 coleccion_logs_ia = bd.logs_ia
 
 # ==================== ESQUEMAS ====================
+# Una transcripción larga cabe de sobra; esto evita prompts gigantes contra la cuota de Gemini
+MAX_CARACTERES_TEXTO = 20000
+
 class SolicitudAnalisis(BaseModel):
-    texto: str = Field(..., min_length=10, description="Texto a analizar")
-    tipo: str = Field(default="historia_clinica", description="Tipo de análisis")
+    texto: str = Field(..., min_length=10, max_length=MAX_CARACTERES_TEXTO, description="Texto a analizar")
+    tipo: str = Field(default="historia_clinica", max_length=50, description="Tipo de análisis")
     usar_cache: bool = Field(default=True, description="Usar caché si está disponible")
 
 class CamposExtraidos(BaseModel):
@@ -110,8 +114,8 @@ class RespuestaAnalisis(BaseModel):
 
 # ==================== ESQUEMAS EXTRA ====================
 class SolicitudExtraccion(BaseModel):
-    texto: str = Field(..., min_length=5, description="Texto a analizar")
-    tipo: str = Field(..., description="personales|acompanante|representante")
+    texto: str = Field(..., min_length=5, max_length=MAX_CARACTERES_TEXTO, description="Texto a analizar")
+    tipo: str = Field(..., max_length=50, description="personales|acompanante|representante")
     usar_cache: bool = Field(default=True, description="Usar cache si esta disponible")
 
 class RespuestaExtraccion(BaseModel):
@@ -121,7 +125,7 @@ class RespuestaExtraccion(BaseModel):
     tiempo_procesamiento_ms: int = Field(..., description="Tiempo de procesamiento en milisegundos")
     desde_cache: bool = Field(default=False, description="Si el resultado vino del cache")
 
-def respuesta_ok(datos: Dict[str, Any], mensaje: str = "Operaci?n exitosa") -> Dict[str, Any]:
+def respuesta_ok(datos: Dict[str, Any], mensaje: str = "Operación exitosa") -> Dict[str, Any]:
     return {"estado": "ok", "datos": datos, "mensaje": mensaje}
 
 # ==================== FUNCIONES AUXILIARES ====================
@@ -142,6 +146,12 @@ def verificar_token(authorization: Optional[str] = Header(None)) -> dict:
     if payload.get("tipo") == "refresco":
         raise HTTPException(status_code=401, detail="Token inválido")
     return payload
+
+def id_usuario_de(datos_usuario: dict) -> int:
+    try:
+        return int(datos_usuario.get("sub"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Token inválido")
 
 def generar_hash_cache(texto: str) -> str:
     """Generar hash para caché"""
@@ -357,15 +367,16 @@ def _extraer_json_salida(salida: str) -> Optional[dict]:
     return None
 
 def _normalizar_tipo_doc(texto: str) -> str:
-    texto = texto.lower()
-    if "cedula" in texto or "c.c" in texto or "cc" in texto:
-        return "CC"
-    if "tarjeta" in texto or "ti" in texto:
-        return "TI"
-    if "registro" in texto or "rc" in texto:
-        return "RC"
-    if "extranj" in texto or "ce" in texto:
+    # Con subcadenas sueltas "ti" coincidía con "tipo" y "cc" con "acceso"; por eso los límites de palabra
+    t = texto.lower()
+    if re.search(r"extranj|\bc\.?\s?e\b", t):
         return "CE"
+    if re.search(r"c[eé]dula|\bc\.?\s?c\b", t):
+        return "CC"
+    if re.search(r"tarjeta|\bt\.?\s?i\b", t):
+        return "TI"
+    if re.search(r"registro|\br\.?\s?c\b", t):
+        return "RC"
     return ""
 
 def _extraer_numero_documento(texto: str) -> str:
@@ -395,7 +406,7 @@ def _extraer_numero_documento_flexible(texto: str) -> str:
     return ""
 
 def _solo_letras(texto: str) -> str:
-    limpio = re.sub(r"[^A-Za-zÃÃ‰ÃÃ“ÃšÃ‘Ã¡Ã©Ã­Ã³ÃºÃ±\s]", " ", texto)
+    limpio = re.sub(r"[^A-Za-zÁÉÍÓÚÑáéíóúñ\s]", " ", texto)
     limpio = re.sub(r"\s+", " ", limpio).strip()
     return limpio
 
@@ -406,7 +417,7 @@ def _solo_digitos(texto: str) -> str:
     return re.sub(r"\D", "", texto)
 
 def _limpiar_muletillas_nombre(texto: str) -> str:
-    texto = re.sub(r"\b(el\s+)?(nombre|paciente)\s*(es|seria|serÃ­a|:)?\s*", "", texto, flags=re.IGNORECASE)
+    texto = re.sub(r"\b(el\s+)?(nombre|paciente)\s*(es|seria|sería|:)?\s*", "", texto, flags=re.IGNORECASE)
     texto = re.sub(r"\bse\s+llama\b\s*", "", texto, flags=re.IGNORECASE)
     texto = re.sub(r"^\s*es\s+", "", texto, flags=re.IGNORECASE)
     return texto.strip()
@@ -455,7 +466,7 @@ def _extraer_telefono(texto: str) -> str:
     return match.group(0) if match else ""
 
 def _extraer_nombre(texto: str) -> str:
-    match = re.search(r"(?:nombre|paciente)[\s:]+([A-Za-z\s]{3,60})", texto, re.IGNORECASE)
+    match = re.search(r"(?:nombre|paciente)[\s:]+([A-Za-zÁÉÍÓÚÑáéíóúñ\s]{3,60})", texto, re.IGNORECASE)
     return match.group(1).strip() if match else ""
 
 def _recortar_contenido_contaminado(texto: str) -> str:
@@ -484,7 +495,7 @@ def construir_prompt_extraccion(texto: str, tipo: str) -> str:
             "tipo_documento debe ser CC, TI, RC o CE. "
             "estado_civil debe ser S, C, V, TV o UL. "
             "sexo debe ser M o F. "
-            "edad puede ser numero con unidad (ej: '25 aÃ±os' o '10 meses'). "
+            "edad puede ser numero con unidad (ej: '25 años' o '10 meses'). "
             "dia_nacimiento, mes_nacimiento, anio_nacimiento deben ser solo numeros. "
             "nombre, lugar_nacimiento, aseguradora, municipio deben ser solo letras y espacios. "
             "Si lugar_nacimiento o municipio vienen con error de voz, corrige a la ciudad o municipio mas probable."
@@ -521,7 +532,7 @@ def _heuristica_extraccion(texto: str, tipo: str) -> dict:
 
     if tipo == "personales":
         edad = ""
-        match = re.search(r"edad[\s:]+([0-9]{1,3})(\s*(aÃ±os|meses))?", texto.lower())
+        match = re.search(r"edad[\s:]+([0-9]{1,3})(\s*(años|meses))?", texto.lower())
         if match:
             edad = match.group(1)
             if match.group(3):
@@ -551,7 +562,7 @@ def _heuristica_extraccion(texto: str, tipo: str) -> dict:
         match = re.search(r"mes\s*(\d{1,2})", texto.lower())
         if match:
             mes = match.group(1)
-        match = re.search(r"aÃ±o\s*(\d{2,4})", texto.lower())
+        match = re.search(r"año\s*(\d{2,4})", texto.lower())
         if match:
             anio = match.group(1)
 
@@ -612,14 +623,14 @@ def _rellenar_campos_desde_texto(texto: str, tipo: str, campos: Dict[str, Any]) 
     if tipo == "personales":
         todas = [
             "nombre", "paciente", "me llamo", "se llama",
-            "edad", "tipo de documento", "tipo documento", "documento", "cedula", "cÃ©dula",
-            "numero de documento", "nÃºmero de documento",
+            "edad", "tipo de documento", "tipo documento", "documento", "cedula", "cédula",
+            "numero de documento", "número de documento",
             "sexo",
-            "fecha de nacimiento", "dia de nacimiento", "dÃ­a de nacimiento", "mes de nacimiento", "aÃ±o de nacimiento", "anio de nacimiento",
+            "fecha de nacimiento", "dia de nacimiento", "día de nacimiento", "mes de nacimiento", "año de nacimiento", "anio de nacimiento",
             "estado civil", "lugar de nacimiento", "nacido en", "nacida en",
             "aseguradora", "eps",
-            "correo", "correo electrÃ³nico", "email", "mail",
-            "telefono", "telÃ©fono", "celular", "movil", "mÃ³vil",
+            "correo", "correo electrónico", "email", "mail",
+            "telefono", "teléfono", "celular", "movil", "móvil",
             "municipio", "ciudad"
         ]
         if not resultado.get("nombre"):
@@ -631,7 +642,7 @@ def _rellenar_campos_desde_texto(texto: str, tipo: str, campos: Dict[str, Any]) 
         if not resultado.get("numero_documento"):
             resultado["numero_documento"] = _capturar_por_clave(
                 texto,
-                ["numero de documento", "nÃºmero de documento", "documento", "cedula", "cÃ©dula"],
+                ["numero de documento", "número de documento", "documento", "cedula", "cédula"],
                 todas
             )
         if not resultado.get("numero_documento"):
@@ -647,11 +658,11 @@ def _rellenar_campos_desde_texto(texto: str, tipo: str, campos: Dict[str, Any]) 
                     resultado["mes_nacimiento"] = digitos[2:4]
                     resultado["anio_nacimiento"] = digitos[4:8]
         if not resultado.get("dia_nacimiento"):
-            resultado["dia_nacimiento"] = _capturar_por_clave(texto, ["dia de nacimiento", "dÃ­a de nacimiento", "dia"], todas)
+            resultado["dia_nacimiento"] = _capturar_por_clave(texto, ["dia de nacimiento", "día de nacimiento", "dia"], todas)
         if not resultado.get("mes_nacimiento"):
             resultado["mes_nacimiento"] = _capturar_por_clave(texto, ["mes de nacimiento", "mes"], todas)
         if not resultado.get("anio_nacimiento"):
-            resultado["anio_nacimiento"] = _capturar_por_clave(texto, ["aÃ±o de nacimiento", "anio de nacimiento", "aÃ±o", "anio"], todas)
+            resultado["anio_nacimiento"] = _capturar_por_clave(texto, ["año de nacimiento", "anio de nacimiento", "año", "anio"], todas)
         if (not resultado.get("dia_nacimiento")) or (not resultado.get("mes_nacimiento")) or (not resultado.get("anio_nacimiento")):
             d2, m2, a2 = _extraer_fecha_nacimiento_global(texto)
             if d2 and not resultado.get("dia_nacimiento"):
@@ -667,34 +678,34 @@ def _rellenar_campos_desde_texto(texto: str, tipo: str, campos: Dict[str, Any]) 
         if not resultado.get("aseguradora"):
             resultado["aseguradora"] = _capturar_por_clave(texto, ["aseguradora", "eps"], todas)
         if not resultado.get("correo"):
-            resultado["correo"] = _capturar_por_clave(texto, ["correo", "correo electrÃ³nico", "email", "mail"], todas)
+            resultado["correo"] = _capturar_por_clave(texto, ["correo", "correo electrónico", "email", "mail"], todas)
         if not resultado.get("correo"):
             resultado["correo"] = _normalizar_email_hablado(texto)
         if not resultado.get("telefono"):
-            resultado["telefono"] = _capturar_por_clave(texto, ["telefono", "telÃ©fono", "celular", "movil", "mÃ³vil"], todas)
+            resultado["telefono"] = _capturar_por_clave(texto, ["telefono", "teléfono", "celular", "movil", "móvil"], todas)
         if not resultado.get("municipio"):
             resultado["municipio"] = _capturar_por_clave(texto, ["municipio", "ciudad"], todas)
     else:
         todas = [
-            "nombre", "acompaÃ±ante", "representante", "se llama",
-            "tipo de documento", "tipo documento", "documento", "cedula", "cÃ©dula",
-            "numero de documento", "nÃºmero de documento",
-            "telefono", "telÃ©fono", "celular", "movil", "mÃ³vil"
+            "nombre", "acompañante", "representante", "se llama",
+            "tipo de documento", "tipo documento", "documento", "cedula", "cédula",
+            "numero de documento", "número de documento",
+            "telefono", "teléfono", "celular", "movil", "móvil"
         ]
         if not resultado.get("nombre"):
-            resultado["nombre"] = _capturar_por_clave(texto, ["nombre", "acompaÃ±ante", "representante", "se llama"], todas)
+            resultado["nombre"] = _capturar_por_clave(texto, ["nombre", "acompañante", "representante", "se llama"], todas)
         if not resultado.get("tipo_documento"):
             resultado["tipo_documento"] = _capturar_por_clave(texto, ["tipo de documento", "tipo documento"], todas)
         if not resultado.get("numero_documento"):
             resultado["numero_documento"] = _capturar_por_clave(
                 texto,
-                ["numero de documento", "nÃºmero de documento", "documento", "cedula", "cÃ©dula"],
+                ["numero de documento", "número de documento", "documento", "cedula", "cédula"],
                 todas
             )
         if not resultado.get("numero_documento"):
             resultado["numero_documento"] = _extraer_numero_documento_flexible(texto)
         if not resultado.get("telefono"):
-            resultado["telefono"] = _capturar_por_clave(texto, ["telefono", "telÃ©fono", "celular", "movil", "mÃ³vil"], todas)
+            resultado["telefono"] = _capturar_por_clave(texto, ["telefono", "teléfono", "celular", "movil", "móvil"], todas)
     return resultado
 
 def _normalizar_campos(tipo: str, campos: Dict[str, Any]) -> Dict[str, Any]:
@@ -713,11 +724,11 @@ def _normalizar_campos(tipo: str, campos: Dict[str, Any]) -> Dict[str, Any]:
                 if not numero:
                     numero = _solo_letras(edad_txt)
                 resultado["edad"] = f"{numero} meses".strip()
-            elif ("aÃ±" in edad_txt) or ("ano" in edad_txt):
+            elif ("añ" in edad_txt) or ("ano" in edad_txt):
                 numero = _solo_digitos(edad_txt)
                 if not numero:
                     numero = _solo_letras(edad_txt)
-                resultado["edad"] = f"{numero} aÃ±os".strip()
+                resultado["edad"] = f"{numero} años".strip()
             else:
                 numero = _solo_digitos(edad_txt)
                 if not numero:
@@ -823,9 +834,10 @@ async def verificar_salud():
         gemini_ok = bool(CLAVE_API_GEMINI)
         return respuesta_ok({"estado": "saludable", "mongodb": "ok", "gemini_configurado": gemini_ok})
     except Exception as e:
-        raise HTTPException(status_code=503, detail=str(e))
+        print(f"❌ Salud: {e}")
+        raise HTTPException(status_code=503, detail="Servicio no saludable")
 
-@app.post("/api/v1/ia/analizar", response_model=RespuestaAnalisis, tags=["Análisis IA"])
+@app.post("/api/v1/ia/analizar", tags=["Análisis IA"])
 async def analizar_texto(
     solicitud: SolicitudAnalisis,
     datos_usuario: dict = Depends(verificar_token)
@@ -839,8 +851,8 @@ async def analizar_texto(
     
     inicio = datetime.now(timezone.utc)
     
-    # Verificar caché
-    hash_texto = generar_hash_cache(solicitud.texto)
+    # Verificar caché (con prefijo para no chocar con las claves de /extraer)
+    hash_texto = generar_hash_cache(f"analisis:{solicitud.texto}")
     desde_cache = False
     
     if solicitud.usar_cache:
@@ -850,20 +862,20 @@ async def analizar_texto(
             resultado = resultado_cache
             tiempo_ms = 10  # Caché es casi instantáneo
         else:
-            # Analizar con IA
-            resultado = analizar_con_gemini(solicitud.texto)
+            # Analizar con IA; la llamada a Gemini es bloqueante
+            resultado = await asyncio.to_thread(analizar_con_gemini, solicitud.texto)
             tiempo_ms = int((datetime.now(timezone.utc) - inicio).total_seconds() * 1000)
             
             # Guardar en caché
             await guardar_en_cache(hash_texto, resultado, solicitud.texto)
     else:
         # Forzar análisis sin caché
-        resultado = analizar_con_gemini(solicitud.texto)
+        resultado = await asyncio.to_thread(analizar_con_gemini, solicitud.texto)
         tiempo_ms = int((datetime.now(timezone.utc) - inicio).total_seconds() * 1000)
     
     # Registrar uso
     await registrar_log_ia(
-        id_usuario=int(datos_usuario.get("sub")),
+        id_usuario=id_usuario_de(datos_usuario),
         texto_entrada=solicitud.texto,
         resultado=resultado,
         tiempo_ms=tiempo_ms,
@@ -893,15 +905,15 @@ async def extraer_campos(
             resultado = resultado_cache
             tiempo_ms = 10
         else:
-            resultado = analizar_extraccion(solicitud.texto, tipo)
+            resultado = await asyncio.to_thread(analizar_extraccion, solicitud.texto, tipo)
             tiempo_ms = int((datetime.now(timezone.utc) - inicio).total_seconds() * 1000)
             await guardar_en_cache(hash_texto, resultado, solicitud.texto)
     else:
-        resultado = analizar_extraccion(solicitud.texto, tipo)
+        resultado = await asyncio.to_thread(analizar_extraccion, solicitud.texto, tipo)
         tiempo_ms = int((datetime.now(timezone.utc) - inicio).total_seconds() * 1000)
 
     await registrar_log_ia(
-        id_usuario=int(datos_usuario.get("sub")),
+        id_usuario=id_usuario_de(datos_usuario),
         texto_entrada=solicitud.texto,
         resultado=resultado,
         tiempo_ms=tiempo_ms,
@@ -917,7 +929,7 @@ async def obtener_estadisticas_ia(
 ):
     """Obtener estadísticas de uso de IA del usuario"""
     
-    id_usuario = int(datos_usuario.get("sub"))
+    id_usuario = id_usuario_de(datos_usuario)
     
     # Contar análisis totales
     total = await coleccion_logs_ia.count_documents({"id_usuario": id_usuario})

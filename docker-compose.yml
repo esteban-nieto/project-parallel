@@ -9,9 +9,9 @@ services:
     environment:
       POSTGRES_DB: project_parallel
       POSTGRES_USER: admin
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-dev_password_123}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD es obligatorio}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -28,7 +28,7 @@ services:
     environment:
       MONGO_INITDB_DATABASE: project_parallel
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongo_data:/data/db
     healthcheck:
@@ -45,7 +45,7 @@ services:
     container_name: project-parallel-redis
     command: redis-server --appendonly yes
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -64,11 +64,11 @@ services:
       dockerfile: Dockerfile
     container_name: servicio-autenticacion
     environment:
-      URL_BASE_DATOS: postgresql://admin:${DB_PASSWORD:-dev_password_123}@postgres:5432/project_parallel
+      URL_BASE_DATOS: postgresql://admin:${DB_PASSWORD:?DB_PASSWORD es obligatorio}@postgres:5432/project_parallel
       URL_REDIS: redis://redis:6379/0
       SECRETO_JWT: ${JWT_SECRET?JWT_SECRET is required}
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     depends_on:
       postgres:
         condition: service_healthy
@@ -84,10 +84,10 @@ services:
       dockerfile: Dockerfile
     container_name: servicio-historias
     environment:
-      URL_BASE_DATOS: postgresql://admin:${DB_PASSWORD:-dev_password_123}@postgres:5432/project_parallel
+      URL_BASE_DATOS: postgresql://admin:${DB_PASSWORD:?DB_PASSWORD es obligatorio}@postgres:5432/project_parallel
       SECRETO_JWT: ${JWT_SECRET?JWT_SECRET is required}
     ports:
-      - "8002:8002"
+      - "127.0.0.1:8002:8002"
     depends_on:
       postgres:
         condition: service_healthy
@@ -104,7 +104,7 @@ services:
       URL_MONGODB: mongodb://mongodb:27017
       SECRETO_JWT: ${JWT_SECRET?JWT_SECRET is required}
     ports:
-      - "8003:8003"
+      - "127.0.0.1:8003:8003"
     depends_on:
       mongodb:
         condition: service_healthy
@@ -124,7 +124,7 @@ services:
       CLAVE_API_GEMINI: ${GEMINI_API_KEY}
       SECRETO_JWT: ${JWT_SECRET?JWT_SECRET is required}
     ports:
-      - "8004:8004"
+      - "127.0.0.1:8004:8004"
     depends_on:
       mongodb:
         condition: service_healthy
@@ -152,7 +152,7 @@ services:
     networks:
       - project-parallel-network
 
-# ==================== VOLÃšMENES ====================
+# ==================== VOLÚMENES ====================
 
 volumes:
   postgres_data:

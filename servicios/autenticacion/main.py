@@ -7,13 +7,15 @@ Sistema de autenticación con JWT, PostgreSQL y Redis
 from fastapi import FastAPI, HTTPException, Depends, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import Optional, Any, Mapping, Dict, cast
 import bcrypt
 import jwt
+import secrets
 from datetime import datetime, timedelta, timezone
 from redis import Redis
 from sqlalchemy import create_engine, Integer, String, Boolean, DateTime, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import declarative_base, Mapped, mapped_column
 from sqlalchemy.orm import sessionmaker, Session
 import os
@@ -35,9 +37,11 @@ DIAS_EXPIRACION_TOKEN_REFRESCO = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7")
 
 if not SECRETO_JWT:
     raise RuntimeError("SECRETO_JWT/JWT_SECRET es obligatorio")
+if ALGORITMO_JWT not in {"HS256", "HS384", "HS512"}:
+    raise RuntimeError("JWT_ALGORITHM debe ser HS256, HS384 o HS512")
 
 # ==================== CONFIGURACIÓN BASE DE DATOS ====================
-if "connect_timeout=" not in URL_BASE_DATOS:
+if URL_BASE_DATOS.startswith("postgresql") and "connect_timeout=" not in URL_BASE_DATOS:
     sep = "&" if "?" in URL_BASE_DATOS else "?"
     URL_BASE_DATOS = f"{URL_BASE_DATOS}{sep}connect_timeout=5"
 motor = create_engine(URL_BASE_DATOS, pool_pre_ping=True)
@@ -74,14 +78,24 @@ Base.metadata.create_all(bind=motor)
 print("Base de datos lista.")
 
 # ==================== ESQUEMAS PYDANTIC ====================
+# bcrypt solo usa los primeros 72 bytes; más allá se ignorarían en silencio.
+MAX_BYTES_CONTRASENA = 72
+
+def validar_bytes_contrasena(valor: str) -> str:
+    if len(valor.encode("utf-8")) > MAX_BYTES_CONTRASENA:
+        raise ValueError(f"La contraseña no puede superar {MAX_BYTES_CONTRASENA} bytes")
+    return valor
+
 class RegistroUsuario(BaseModel):
     usuario: str = Field(..., min_length=3, max_length=100, description="Nombre de usuario único")
     contrasena: str = Field(..., min_length=6, description="Contraseña (mínimo 6 caracteres)")
     email: Optional[EmailStr] = Field(None, description="Correo electrónico (opcional)")
 
+    _validar_contrasena = field_validator("contrasena")(validar_bytes_contrasena)
+
 class LoginUsuario(BaseModel):
-    usuario: str = Field(..., description="Nombre de usuario")
-    contrasena: str = Field(..., description="Contraseña")
+    usuario: str = Field(..., max_length=100, description="Nombre de usuario")
+    contrasena: str = Field(..., max_length=256, description="Contraseña")
 
 class RespuestaToken(BaseModel):
     token_acceso: str = Field(..., description="Token JWT de acceso")
@@ -104,6 +118,8 @@ class CambioContrasena(BaseModel):
     contrasena_actual: str = Field(..., description="Contraseña actual")
     contrasena_nueva: str = Field(..., min_length=6, description="Nueva contraseña")
 
+    _validar_contrasena = field_validator("contrasena_nueva")(validar_bytes_contrasena)
+
 # ==================== APLICACIÓN FASTAPI ====================
 app = FastAPI(
     title="Project Parallel - Servicio de Autenticación",
@@ -125,7 +141,7 @@ app.add_middleware(
 
 seguridad = HTTPBearer()
 
-def respuesta_ok(datos: Any, mensaje: str = "Operaci?n exitosa") -> Dict[str, Any]:
+def respuesta_ok(datos: Any, mensaje: str = "Operación exitosa") -> Dict[str, Any]:
     return {"estado": "ok", "datos": datos, "mensaje": mensaje}
 
 # ==================== DEPENDENCIAS ====================
@@ -150,11 +166,15 @@ def verificar_contrasena(contrasena_plana: str, contrasena_hash: str) -> bool:
         contrasena_hash.encode("utf-8")
     )
 
+# Para que el login tarde lo mismo exista o no el usuario
+HASH_FICTICIO = hashear_contrasena(secrets.token_urlsafe(16))
+SEGUNDOS_VIDA_REFRESCO = DIAS_EXPIRACION_TOKEN_REFRESCO * 24 * 3600
+
 def crear_token(datos: Mapping[str, Any], delta_expiracion: timedelta) -> str:
     """Crear token JWT"""
     a_codificar: Dict[str, Any] = dict(datos)
-    expiracion = datetime.now(timezone.utc) + delta_expiracion
-    a_codificar.update({"exp": expiracion})
+    ahora = datetime.now(timezone.utc)
+    a_codificar.update({"exp": ahora + delta_expiracion, "iat": int(ahora.timestamp())})
     token = jwt.encode(a_codificar, SECRETO_JWT, algorithm=ALGORITMO_JWT)  # type: ignore[reportUnknownMemberType]
     return token
 
@@ -180,14 +200,14 @@ def extraer_id_usuario(payload: Mapping[str, Any]) -> int:
     if id_usuario is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Payload de token invÃ¡lido"
+            detail="Payload de token inválido"
         )
     try:
         return int(id_usuario)
     except (TypeError, ValueError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Payload de token invÃ¡lido"
+            detail="Payload de token inválido"
         )
 
 def agregar_a_lista_negra(token: str, expira_en: int):
@@ -198,22 +218,39 @@ def esta_en_lista_negra(token: str) -> bool:
     """Verificar si token está en lista negra"""
     return int(cliente_redis.exists(f"lista_negra:{token}")) > 0  # type: ignore[reportUnknownMemberType]
 
+def revocar_sesion(id_sesion: str) -> None:
+    cliente_redis.setex(f"sesion_revocada:{id_sesion}", SEGUNDOS_VIDA_REFRESCO, "1")  # type: ignore[reportUnknownMemberType]
+
+def revocar_tokens_de_usuario(id_usuario: int) -> None:
+    ahora = int(datetime.now(timezone.utc).timestamp())
+    cliente_redis.setex(f"revocado_desde:{id_usuario}", SEGUNDOS_VIDA_REFRESCO, str(ahora))  # type: ignore[reportUnknownMemberType]
+
+def token_revocado(token: str, payload: Mapping[str, Any]) -> bool:
+    """Lista negra del token, sesión cerrada o tokens emitidos antes de un cambio de contraseña."""
+    if esta_en_lista_negra(token):
+        return True
+    id_sesion = payload.get("sid")
+    if id_sesion and int(cliente_redis.exists(f"sesion_revocada:{id_sesion}")) > 0:  # type: ignore[reportUnknownMemberType]
+        return True
+    revocado_desde = cliente_redis.get(f"revocado_desde:{payload.get('sub')}")  # type: ignore[reportUnknownMemberType]
+    if revocado_desde is not None:
+        emitido = payload.get("iat")
+        if not isinstance(emitido, (int, float)) or emitido < float(cast(str, revocado_desde)):
+            return True
+    return False
+
 async def obtener_usuario_actual(
     credenciales: HTTPAuthorizationCredentials = Depends(seguridad),
     bd: Session = Depends(obtener_bd)
 ) -> Usuario:
     """Dependency para obtener usuario autenticado actual"""
     token = credenciales.credentials
-    
-    # Verificar lista negra
-    if esta_en_lista_negra(token):
+    payload = decodificar_token(token)
+    if token_revocado(token, payload):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token revocado"
         )
-    
-    # Decodificar token
-    payload = decodificar_token(token)
     if payload.get("tipo") == "refresco":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -247,21 +284,21 @@ async def verificar_salud() -> Dict[str, Any]:
     """Verificación de salud del servicio"""
     try:
         # Verificar BD
-        bd = SesionLocal()
-        bd.execute(text("SELECT 1"))
-        bd.close()
+        with SesionLocal() as bd:
+            bd.execute(text("SELECT 1"))
         
         # Verificar Redis
         cliente_redis.ping()  # type: ignore[reportUnknownMemberType]
         
         return respuesta_ok({"estado": "saludable", "base_datos": "ok", "redis": "ok", "timestamp": datetime.now(timezone.utc).isoformat()})
     except Exception as e:
+        print(f"Salud: {e}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Servicio no saludable: {str(e)}"
+            detail="Servicio no saludable"
         )
 
-@app.post("/api/v1/auth/registro", response_model=RespuestaUsuario, status_code=status.HTTP_201_CREATED, tags=["Autenticación"])
+@app.post("/api/v1/auth/registro", status_code=status.HTTP_201_CREATED, tags=["Autenticación"])
 async def registrar_usuario(datos_usuario: RegistroUsuario, bd: Session = Depends(obtener_bd)):
     """Registrar nuevo usuario en el sistema"""
     
@@ -276,10 +313,12 @@ async def registrar_usuario(datos_usuario: RegistroUsuario, bd: Session = Depend
             detail="El nombre de usuario ya existe"
         )
     
+    email = datos_usuario.email.lower() if datos_usuario.email else None
+
     # Verificar si el email ya existe
-    if datos_usuario.email:
+    if email:
         email_existente = bd.query(Usuario).filter(
-            Usuario.email == datos_usuario.email
+            Usuario.email == email
         ).first()
         if email_existente:
             raise HTTPException(
@@ -290,18 +329,26 @@ async def registrar_usuario(datos_usuario: RegistroUsuario, bd: Session = Depend
     # Crear nuevo usuario
     nuevo_usuario = Usuario(
         usuario=datos_usuario.usuario.lower(),
-        email=datos_usuario.email,
+        email=email,
         contrasena_hash=hashear_contrasena(datos_usuario.contrasena),
         rol="paramedico"
     )
     
     bd.add(nuevo_usuario)
-    bd.commit()
+    try:
+        bd.commit()
+    except IntegrityError:
+        # Dos registros simultáneos con el mismo usuario o correo
+        bd.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El nombre de usuario o el correo ya están registrados"
+        )
     bd.refresh(nuevo_usuario)
     
     return respuesta_ok(RespuestaUsuario.model_validate(nuevo_usuario).model_dump(), "Usuario registrado")
 
-@app.post("/api/v1/auth/login", response_model=RespuestaToken, tags=["Autenticación"])
+@app.post("/api/v1/auth/login", tags=["Autenticación"])
 async def iniciar_sesion(credenciales: LoginUsuario, bd: Session = Depends(obtener_bd)) -> Dict[str, Any]:
     """Iniciar sesión y obtener tokens JWT"""
     
@@ -310,7 +357,8 @@ async def iniciar_sesion(credenciales: LoginUsuario, bd: Session = Depends(obten
         Usuario.usuario == credenciales.usuario.lower()
     ).first()
     
-    if not usuario or not verificar_contrasena(credenciales.contrasena, usuario.contrasena_hash):
+    hash_a_comparar = usuario.contrasena_hash if usuario else HASH_FICTICIO
+    if not verificar_contrasena(credenciales.contrasena, hash_a_comparar) or not usuario:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Usuario o contraseña incorrectos"
@@ -323,19 +371,20 @@ async def iniciar_sesion(credenciales: LoginUsuario, bd: Session = Depends(obten
         )
     
     # Crear tokens
+    id_sesion = secrets.token_urlsafe(16)
     token_acceso = crear_token(
-        datos={"sub": str(usuario.id), "usuario": usuario.usuario, "rol": usuario.rol},
+        datos={"sub": str(usuario.id), "usuario": usuario.usuario, "rol": usuario.rol, "sid": id_sesion},
         delta_expiracion=timedelta(minutes=MINUTOS_EXPIRACION_TOKEN_ACCESO)
     )
     
     token_refresco = crear_token(
-        datos={"sub": str(usuario.id), "tipo": "refresco"},
+        datos={"sub": str(usuario.id), "tipo": "refresco", "sid": id_sesion},
         delta_expiracion=timedelta(days=DIAS_EXPIRACION_TOKEN_REFRESCO)
     )
     
     return respuesta_ok({"token_acceso": token_acceso, "token_refresco": token_refresco, "tipo_token": "bearer", "expira_en": MINUTOS_EXPIRACION_TOKEN_ACCESO * 60}, "Login exitoso")
 
-@app.post("/api/v1/auth/refrescar", response_model=RespuestaToken, tags=["Autenticación"])
+@app.post("/api/v1/auth/refrescar", tags=["Autenticación"])
 async def refrescar_token(
     credenciales: HTTPAuthorizationCredentials = Depends(seguridad),
     bd: Session = Depends(obtener_bd)
@@ -343,16 +392,12 @@ async def refrescar_token(
     """Refrescar token de acceso usando token de refresco"""
     
     token = credenciales.credentials
-    
-    # Verificar lista negra
-    if esta_en_lista_negra(token):
+    payload = decodificar_token(token)
+    if token_revocado(token, payload):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token de refresco revocado"
         )
-    
-    # Decodificar token de refresco
-    payload = decodificar_token(token)
     
     if payload.get("tipo") != "refresco":
         raise HTTPException(
@@ -370,8 +415,11 @@ async def refrescar_token(
         )
     
     # Crear nuevo token de acceso
+    datos_token: Dict[str, Any] = {"sub": str(usuario.id), "usuario": usuario.usuario, "rol": usuario.rol}
+    if payload.get("sid"):
+        datos_token["sid"] = payload["sid"]
     nuevo_token_acceso = crear_token(
-        datos={"sub": str(usuario.id), "usuario": usuario.usuario, "rol": usuario.rol},
+        datos=datos_token,
         delta_expiracion=timedelta(minutes=MINUTOS_EXPIRACION_TOKEN_ACCESO)
     )
     
@@ -392,7 +440,7 @@ async def cerrar_sesion(
     if not isinstance(exp_value, (int, float)):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token invÃ¡lido"
+            detail="Token inválido"
         )
     exp = float(exp_value)
     ahora = datetime.now(timezone.utc).timestamp()
@@ -400,11 +448,14 @@ async def cerrar_sesion(
     
     if ttl > 0:
         agregar_a_lista_negra(token, ttl)
+    # Así el token de refresco de esta sesión deja de servir
+    if payload.get("sid"):
+        revocar_sesion(str(payload["sid"]))
     
     return {"mensaje": "Sesión cerrada exitosamente"}
 
 @app.get("/api/v1/auth/yo", tags=["Usuarios"])
-async def obtener_info_usuario_actual(usuario_actual: Usuario = Depends(obtener_usuario_actual)) -> RespuestaUsuario:
+async def obtener_info_usuario_actual(usuario_actual: Usuario = Depends(obtener_usuario_actual)) -> Dict[str, Any]:
     """Obtener información del usuario autenticado actual"""
     return respuesta_ok(RespuestaUsuario.model_validate(usuario_actual).model_dump())
 
@@ -424,6 +475,7 @@ async def cambiar_contrasena(
     
     usuario_actual.contrasena_hash = hashear_contrasena(datos_cambio.contrasena_nueva)
     bd.commit()
+    revocar_tokens_de_usuario(usuario_actual.id)
     
     return {"mensaje": "Contraseña actualizada exitosamente"}
 
