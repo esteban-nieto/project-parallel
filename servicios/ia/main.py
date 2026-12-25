@@ -367,15 +367,16 @@ def _extraer_json_salida(salida: str) -> Optional[dict]:
     return None
 
 def _normalizar_tipo_doc(texto: str) -> str:
-    texto = texto.lower()
-    if "cedula" in texto or "c.c" in texto or "cc" in texto:
-        return "CC"
-    if "tarjeta" in texto or "ti" in texto:
-        return "TI"
-    if "registro" in texto or "rc" in texto:
-        return "RC"
-    if "extranj" in texto or "ce" in texto:
+    # Con subcadenas sueltas "ti" coincidía con "tipo" y "cc" con "acceso"; por eso los límites de palabra
+    t = texto.lower()
+    if re.search(r"extranj|\bc\.?\s?e\b", t):
         return "CE"
+    if re.search(r"c[eé]dula|\bc\.?\s?c\b", t):
+        return "CC"
+    if re.search(r"tarjeta|\bt\.?\s?i\b", t):
+        return "TI"
+    if re.search(r"registro|\br\.?\s?c\b", t):
+        return "RC"
     return ""
 
 def _extraer_numero_documento(texto: str) -> str:
@@ -465,7 +466,7 @@ def _extraer_telefono(texto: str) -> str:
     return match.group(0) if match else ""
 
 def _extraer_nombre(texto: str) -> str:
-    match = re.search(r"(?:nombre|paciente)[\s:]+([A-Za-z\s]{3,60})", texto, re.IGNORECASE)
+    match = re.search(r"(?:nombre|paciente)[\s:]+([A-Za-zÁÉÍÓÚÑáéíóúñ\s]{3,60})", texto, re.IGNORECASE)
     return match.group(1).strip() if match else ""
 
 def _recortar_contenido_contaminado(texto: str) -> str:
