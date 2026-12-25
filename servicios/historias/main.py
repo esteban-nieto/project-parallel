@@ -13,6 +13,7 @@ from sqlalchemy import create_engine, Integer, String, Text, DateTime, text
 from sqlalchemy.orm import declarative_base, Mapped, mapped_column
 from sqlalchemy.orm import sessionmaker, Session
 import os
+import uuid
 import jwt
 from dotenv import load_dotenv
 from pathlib import Path
@@ -189,12 +190,10 @@ def verificar_token(authorization: Optional[str] = Header(None)) -> Dict[str, An
     except Exception:
         raise HTTPException(status_code=401, detail="Error de autenticación")
 
-def generar_consecutivo(bd: Session) -> str:
-    """Generar consecutivo automático para nueva historia"""
-    from sqlalchemy import func
-    total = bd.query(func.count(HistoriaClinica.id)).scalar()
+def generar_consecutivo(id_historia: int) -> str:
+    """El consecutivo sale del id para que no se repita aunque se borren historias o lleguen dos a la vez"""
     año_actual = datetime.now(timezone.utc).year
-    return f"HC-{año_actual}-{(total + 1):05d}"
+    return f"HC-{año_actual}-{id_historia:05d}"
 
 def extraer_id_usuario(payload: Mapping[str, Any]) -> int:
     id_usuario = payload.get("sub")
@@ -235,10 +234,8 @@ async def crear_historia(
 ):
     """Crear nueva historia clínica"""
     
-    consecutivo = generar_consecutivo(bd)
-    
     nueva_historia = HistoriaClinica(
-        consecutivo=consecutivo,
+        consecutivo=f"TMP-{uuid.uuid4().hex}",
         id_usuario=extraer_id_usuario(datos_usuario),
         usuario=str(datos_usuario.get("usuario", "")),
         paciente=datos.paciente,
@@ -256,6 +253,8 @@ async def crear_historia(
     )
     
     bd.add(nueva_historia)
+    bd.flush()
+    nueva_historia.consecutivo = generar_consecutivo(nueva_historia.id)
     bd.commit()
     bd.refresh(nueva_historia)
     
