@@ -4,7 +4,7 @@ Microservicio de Procesamiento de Audio - Project Parallel
 Maneja grabación, almacenamiento y transcripción de audio con Whisper
 """
 
-from fastapi import FastAPI, File, UploadFile, HTTPException, BackgroundTasks, Depends, Header
+from fastapi import FastAPI, File, UploadFile, HTTPException, BackgroundTasks, Depends, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -36,6 +36,8 @@ WHISPER_BEAM_SIZE = int(os.getenv("WHISPER_BEAM_SIZE", "3"))
 WHISPER_BEST_OF = int(os.getenv("WHISPER_BEST_OF", "3"))
 WHISPER_TEMPERATURA = float(os.getenv("WHISPER_TEMPERATURA", "0"))
 WHISPER_CONDITION_PREV = os.getenv("WHISPER_CONDITION_PREV", "false").lower() == "true"
+MAX_BYTES_AUDIO = int(os.getenv("AUDIO_MAX_MB", "25")) * 1024 * 1024
+EXTENSIONES_AUDIO = {".wav", ".webm", ".ogg", ".oga", ".opus", ".mp3", ".m4a", ".mp4", ".aac", ".flac"}
 
 if not SECRETO_JWT:
     raise RuntimeError("SECRETO_JWT/JWT_SECRET es obligatorio")
@@ -121,6 +123,45 @@ def verificar_token(authorization: Optional[str] = Header(None)) -> dict:
     except Exception:
         raise HTTPException(status_code=401, detail="Error de autenticación")
 
+def id_usuario_de(datos_usuario: dict) -> int:
+    try:
+        return int(datos_usuario.get("sub"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Token inválido")
+
+def nombre_archivo_seguro(nombre: Optional[str]) -> str:
+    base = os.path.basename((nombre or "").replace("\\", "/"))
+    base = re.sub(r"[^A-Za-z0-9._-]", "_", base).lstrip(".")
+    raiz, ext = os.path.splitext(base)
+    return (raiz[:100] + ext[:10]) or "audio"
+
+def parece_audio(cabecera: bytes) -> bool:
+    """Revisa la firma de los formatos que aceptamos; el content-type lo manda el cliente y no basta."""
+    if cabecera[:4] == b"RIFF" and cabecera[8:12] == b"WAVE":
+        return True
+    if cabecera[:4] in (b"OggS", b"fLaC", b"\x1aE\xdf\xa3"):
+        return True
+    if cabecera[:3] == b"ID3" or cabecera[4:8] == b"ftyp":
+        return True
+    # Trama MP3/AAC sin etiqueta ID3
+    return len(cabecera) >= 2 and cabecera[0] == 0xFF and (cabecera[1] & 0xE0) == 0xE0
+
+async def leer_con_limite(archivo: UploadFile, limite: int) -> bytes:
+    partes = []
+    total = 0
+    while True:
+        bloque = await archivo.read(1024 * 1024)
+        if not bloque:
+            break
+        total += len(bloque)
+        if total > limite:
+            raise HTTPException(
+                status_code=413,
+                detail=f"El audio supera el máximo de {limite // (1024 * 1024)} MB"
+            )
+        partes.append(bloque)
+    return b"".join(partes)
+
 async def guardar_archivo(
     contenido_archivo: bytes,
     nombre_archivo: str,
@@ -196,8 +237,8 @@ async def transcribir_audio(id_audio: str):
         bytes_audio = await obtener_archivo(doc_audio["id_archivo"])
         
         # Guardar en archivo temporal para Whisper
-        _, ext = os.path.splitext(doc_audio.get("nombre_archivo_original", ""))
-        if not ext:
+        _, ext = os.path.splitext(doc_audio.get("nombre_archivo_original") or "")
+        if ext.lower() not in EXTENSIONES_AUDIO:
             ext = ".wav"
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
             tmp.write(bytes_audio)
@@ -287,33 +328,41 @@ async def subir_audio(
 ):
     """Subir archivo de audio y activar transcripción automática"""
     
-    # Validar tipo de archivo
-    if not archivo.content_type or not archivo.content_type.startswith("audio/"):
+    id_usuario = id_usuario_de(datos_usuario)
+
+    tipo_contenido = (archivo.content_type or "").split(";")[0].strip().lower()
+    if not tipo_contenido.startswith("audio/"):
         raise HTTPException(
             status_code=400,
             detail="El archivo debe ser de tipo audio"
         )
+
+    nombre_archivo = nombre_archivo_seguro(archivo.filename)
+    if os.path.splitext(nombre_archivo)[1].lower() not in EXTENSIONES_AUDIO:
+        raise HTTPException(status_code=400, detail="Formato de audio no soportado")
     
-    # Leer contenido del archivo
-    contenido = await archivo.read()
+    contenido = await leer_con_limite(archivo, MAX_BYTES_AUDIO)
     
     if len(contenido) == 0:
         raise HTTPException(status_code=400, detail="Archivo vacío")
+
+    if not parece_audio(contenido[:12]):
+        raise HTTPException(status_code=400, detail="El contenido no corresponde a un audio válido")
     
     # Generar ID único
     id_audio = str(uuid.uuid4())
     
-    id_archivo = await guardar_archivo(contenido, archivo.filename, archivo.content_type or "application/octet-stream")
+    id_archivo = await guardar_archivo(contenido, nombre_archivo, tipo_contenido)
     
     # Crear documento en MongoDB
     doc_audio = {
         "_id": id_audio,
-        "id_usuario": int(datos_usuario.get("sub")),
+        "id_usuario": id_usuario,
         "usuario": datos_usuario.get("usuario"),
-        "nombre_archivo_original": archivo.filename,
+        "nombre_archivo_original": nombre_archivo,
         "id_archivo": id_archivo,
         "tamano_bytes": len(contenido),
-        "tipo_contenido": archivo.content_type,
+        "tipo_contenido": tipo_contenido,
         "estado": "pendiente",
         "transcripcion": None,
         "fecha_creacion": datetime.now(timezone.utc),
@@ -321,7 +370,11 @@ async def subir_audio(
         "error": None
     }
     
-    await coleccion_audios.insert_one(doc_audio)
+    try:
+        await coleccion_audios.insert_one(doc_audio)
+    except Exception:
+        await eliminar_archivo(id_archivo)
+        raise
     
     # Activar transcripción en segundo plano
     tareas_fondo.add_task(transcribir_audio, id_audio)
@@ -345,7 +398,7 @@ async def obtener_estado_audio(
         raise HTTPException(status_code=404, detail="Audio no encontrado")
     
     # Verificar que el usuario sea dueño del audio
-    if doc_audio["id_usuario"] != int(datos_usuario.get("sub")):
+    if doc_audio["id_usuario"] != id_usuario_de(datos_usuario):
         raise HTTPException(status_code=403, detail="No autorizado para ver este audio")
     
     transcripcion_raw = doc_audio.get("transcripcion_raw")
@@ -368,7 +421,7 @@ async def descargar_audio(
         raise HTTPException(status_code=404, detail="Audio no encontrado")
     
     # Verificar permisos
-    if doc_audio["id_usuario"] != int(datos_usuario.get("sub")):
+    if doc_audio["id_usuario"] != id_usuario_de(datos_usuario):
         raise HTTPException(status_code=403, detail="No autorizado")
     
     bytes_audio = await obtener_archivo(doc_audio["id_archivo"])
@@ -377,7 +430,8 @@ async def descargar_audio(
         io.BytesIO(bytes_audio),
         media_type=doc_audio.get("tipo_contenido", "audio/wav"),
         headers={
-            "Content-Disposition": f'attachment; filename="{re.sub(r"[^\w.\- ]", "_", doc_audio.get("nombre_archivo_original") or "audio")}"'
+            "Content-Disposition": f'attachment; filename="{nombre_archivo_seguro(doc_audio.get("nombre_archivo_original"))}"',
+            "X-Content-Type-Options": "nosniff",
         }
     )
 
@@ -394,7 +448,7 @@ async def eliminar_audio(
         raise HTTPException(status_code=404, detail="Audio no encontrado")
     
     # Verificar permisos
-    if doc_audio["id_usuario"] != int(datos_usuario.get("sub")):
+    if doc_audio["id_usuario"] != id_usuario_de(datos_usuario):
         raise HTTPException(status_code=403, detail="No autorizado")
     
     await eliminar_archivo(doc_audio["id_archivo"])
@@ -406,12 +460,12 @@ async def eliminar_audio(
 
 @app.get("/api/v1/audio/usuario/listar", tags=["Audio"])
 async def listar_audios_usuario(
-    limite: int = 50,
+    limite: int = Query(50, ge=1, le=200),
     datos_usuario: dict = Depends(verificar_token)
 ):
     """Listar todos los audios del usuario actual"""
     
-    id_usuario = int(datos_usuario.get("sub"))
+    id_usuario = id_usuario_de(datos_usuario)
     
     cursor = coleccion_audios.find(
         {"id_usuario": id_usuario}
