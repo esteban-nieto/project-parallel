@@ -168,12 +168,13 @@ def verificar_contrasena(contrasena_plana: str, contrasena_hash: str) -> bool:
 
 # Para que el login tarde lo mismo exista o no el usuario
 HASH_FICTICIO = hashear_contrasena(secrets.token_urlsafe(16))
+SEGUNDOS_VIDA_REFRESCO = DIAS_EXPIRACION_TOKEN_REFRESCO * 24 * 3600
 
 def crear_token(datos: Mapping[str, Any], delta_expiracion: timedelta) -> str:
     """Crear token JWT"""
     a_codificar: Dict[str, Any] = dict(datos)
-    expiracion = datetime.now(timezone.utc) + delta_expiracion
-    a_codificar.update({"exp": expiracion})
+    ahora = datetime.now(timezone.utc)
+    a_codificar.update({"exp": ahora + delta_expiracion, "iat": int(ahora.timestamp())})
     token = jwt.encode(a_codificar, SECRETO_JWT, algorithm=ALGORITMO_JWT)  # type: ignore[reportUnknownMemberType]
     return token
 
@@ -217,22 +218,39 @@ def esta_en_lista_negra(token: str) -> bool:
     """Verificar si token está en lista negra"""
     return int(cliente_redis.exists(f"lista_negra:{token}")) > 0  # type: ignore[reportUnknownMemberType]
 
+def revocar_sesion(id_sesion: str) -> None:
+    cliente_redis.setex(f"sesion_revocada:{id_sesion}", SEGUNDOS_VIDA_REFRESCO, "1")  # type: ignore[reportUnknownMemberType]
+
+def revocar_tokens_de_usuario(id_usuario: int) -> None:
+    ahora = int(datetime.now(timezone.utc).timestamp())
+    cliente_redis.setex(f"revocado_desde:{id_usuario}", SEGUNDOS_VIDA_REFRESCO, str(ahora))  # type: ignore[reportUnknownMemberType]
+
+def token_revocado(token: str, payload: Mapping[str, Any]) -> bool:
+    """Lista negra del token, sesión cerrada o tokens emitidos antes de un cambio de contraseña."""
+    if esta_en_lista_negra(token):
+        return True
+    id_sesion = payload.get("sid")
+    if id_sesion and int(cliente_redis.exists(f"sesion_revocada:{id_sesion}")) > 0:  # type: ignore[reportUnknownMemberType]
+        return True
+    revocado_desde = cliente_redis.get(f"revocado_desde:{payload.get('sub')}")  # type: ignore[reportUnknownMemberType]
+    if revocado_desde is not None:
+        emitido = payload.get("iat")
+        if not isinstance(emitido, (int, float)) or emitido < float(cast(str, revocado_desde)):
+            return True
+    return False
+
 async def obtener_usuario_actual(
     credenciales: HTTPAuthorizationCredentials = Depends(seguridad),
     bd: Session = Depends(obtener_bd)
 ) -> Usuario:
     """Dependency para obtener usuario autenticado actual"""
     token = credenciales.credentials
-    
-    # Verificar lista negra
-    if esta_en_lista_negra(token):
+    payload = decodificar_token(token)
+    if token_revocado(token, payload):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token revocado"
         )
-    
-    # Decodificar token
-    payload = decodificar_token(token)
     if payload.get("tipo") == "refresco":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -353,13 +371,14 @@ async def iniciar_sesion(credenciales: LoginUsuario, bd: Session = Depends(obten
         )
     
     # Crear tokens
+    id_sesion = secrets.token_urlsafe(16)
     token_acceso = crear_token(
-        datos={"sub": str(usuario.id), "usuario": usuario.usuario, "rol": usuario.rol},
+        datos={"sub": str(usuario.id), "usuario": usuario.usuario, "rol": usuario.rol, "sid": id_sesion},
         delta_expiracion=timedelta(minutes=MINUTOS_EXPIRACION_TOKEN_ACCESO)
     )
     
     token_refresco = crear_token(
-        datos={"sub": str(usuario.id), "tipo": "refresco"},
+        datos={"sub": str(usuario.id), "tipo": "refresco", "sid": id_sesion},
         delta_expiracion=timedelta(days=DIAS_EXPIRACION_TOKEN_REFRESCO)
     )
     
@@ -373,16 +392,12 @@ async def refrescar_token(
     """Refrescar token de acceso usando token de refresco"""
     
     token = credenciales.credentials
-    
-    # Verificar lista negra
-    if esta_en_lista_negra(token):
+    payload = decodificar_token(token)
+    if token_revocado(token, payload):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token de refresco revocado"
         )
-    
-    # Decodificar token de refresco
-    payload = decodificar_token(token)
     
     if payload.get("tipo") != "refresco":
         raise HTTPException(
@@ -400,8 +415,11 @@ async def refrescar_token(
         )
     
     # Crear nuevo token de acceso
+    datos_token: Dict[str, Any] = {"sub": str(usuario.id), "usuario": usuario.usuario, "rol": usuario.rol}
+    if payload.get("sid"):
+        datos_token["sid"] = payload["sid"]
     nuevo_token_acceso = crear_token(
-        datos={"sub": str(usuario.id), "usuario": usuario.usuario, "rol": usuario.rol},
+        datos=datos_token,
         delta_expiracion=timedelta(minutes=MINUTOS_EXPIRACION_TOKEN_ACCESO)
     )
     
@@ -430,6 +448,9 @@ async def cerrar_sesion(
     
     if ttl > 0:
         agregar_a_lista_negra(token, ttl)
+    # Así el token de refresco de esta sesión deja de servir
+    if payload.get("sid"):
+        revocar_sesion(str(payload["sid"]))
     
     return {"mensaje": "Sesión cerrada exitosamente"}
 
@@ -454,6 +475,7 @@ async def cambiar_contrasena(
     
     usuario_actual.contrasena_hash = hashear_contrasena(datos_cambio.contrasena_nueva)
     bd.commit()
+    revocar_tokens_de_usuario(usuario_actual.id)
     
     return {"mensaje": "Contraseña actualizada exitosamente"}
 
