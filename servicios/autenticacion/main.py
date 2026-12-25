@@ -7,13 +7,15 @@ Sistema de autenticación con JWT, PostgreSQL y Redis
 from fastapi import FastAPI, HTTPException, Depends, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import Optional, Any, Mapping, Dict, cast
 import bcrypt
 import jwt
+import secrets
 from datetime import datetime, timedelta, timezone
 from redis import Redis
 from sqlalchemy import create_engine, Integer, String, Boolean, DateTime, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import declarative_base, Mapped, mapped_column
 from sqlalchemy.orm import sessionmaker, Session
 import os
@@ -35,6 +37,8 @@ DIAS_EXPIRACION_TOKEN_REFRESCO = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7")
 
 if not SECRETO_JWT:
     raise RuntimeError("SECRETO_JWT/JWT_SECRET es obligatorio")
+if ALGORITMO_JWT not in {"HS256", "HS384", "HS512"}:
+    raise RuntimeError("JWT_ALGORITHM debe ser HS256, HS384 o HS512")
 
 # ==================== CONFIGURACIÓN BASE DE DATOS ====================
 if "connect_timeout=" not in URL_BASE_DATOS:
@@ -74,14 +78,24 @@ Base.metadata.create_all(bind=motor)
 print("Base de datos lista.")
 
 # ==================== ESQUEMAS PYDANTIC ====================
+# bcrypt solo usa los primeros 72 bytes; más allá se ignorarían en silencio.
+MAX_BYTES_CONTRASENA = 72
+
+def validar_bytes_contrasena(valor: str) -> str:
+    if len(valor.encode("utf-8")) > MAX_BYTES_CONTRASENA:
+        raise ValueError(f"La contraseña no puede superar {MAX_BYTES_CONTRASENA} bytes")
+    return valor
+
 class RegistroUsuario(BaseModel):
     usuario: str = Field(..., min_length=3, max_length=100, description="Nombre de usuario único")
     contrasena: str = Field(..., min_length=6, description="Contraseña (mínimo 6 caracteres)")
     email: Optional[EmailStr] = Field(None, description="Correo electrónico (opcional)")
 
+    _validar_contrasena = field_validator("contrasena")(validar_bytes_contrasena)
+
 class LoginUsuario(BaseModel):
-    usuario: str = Field(..., description="Nombre de usuario")
-    contrasena: str = Field(..., description="Contraseña")
+    usuario: str = Field(..., max_length=100, description="Nombre de usuario")
+    contrasena: str = Field(..., max_length=256, description="Contraseña")
 
 class RespuestaToken(BaseModel):
     token_acceso: str = Field(..., description="Token JWT de acceso")
@@ -103,6 +117,8 @@ class RespuestaUsuario(BaseModel):
 class CambioContrasena(BaseModel):
     contrasena_actual: str = Field(..., description="Contraseña actual")
     contrasena_nueva: str = Field(..., min_length=6, description="Nueva contraseña")
+
+    _validar_contrasena = field_validator("contrasena_nueva")(validar_bytes_contrasena)
 
 # ==================== APLICACIÓN FASTAPI ====================
 app = FastAPI(
@@ -149,6 +165,9 @@ def verificar_contrasena(contrasena_plana: str, contrasena_hash: str) -> bool:
         contrasena_plana.encode("utf-8"),
         contrasena_hash.encode("utf-8")
     )
+
+# Para que el login tarde lo mismo exista o no el usuario
+HASH_FICTICIO = hashear_contrasena(secrets.token_urlsafe(16))
 
 def crear_token(datos: Mapping[str, Any], delta_expiracion: timedelta) -> str:
     """Crear token JWT"""
@@ -276,10 +295,12 @@ async def registrar_usuario(datos_usuario: RegistroUsuario, bd: Session = Depend
             detail="El nombre de usuario ya existe"
         )
     
+    email = datos_usuario.email.lower() if datos_usuario.email else None
+
     # Verificar si el email ya existe
-    if datos_usuario.email:
+    if email:
         email_existente = bd.query(Usuario).filter(
-            Usuario.email == datos_usuario.email
+            Usuario.email == email
         ).first()
         if email_existente:
             raise HTTPException(
@@ -290,13 +311,21 @@ async def registrar_usuario(datos_usuario: RegistroUsuario, bd: Session = Depend
     # Crear nuevo usuario
     nuevo_usuario = Usuario(
         usuario=datos_usuario.usuario.lower(),
-        email=datos_usuario.email,
+        email=email,
         contrasena_hash=hashear_contrasena(datos_usuario.contrasena),
         rol="paramedico"
     )
     
     bd.add(nuevo_usuario)
-    bd.commit()
+    try:
+        bd.commit()
+    except IntegrityError:
+        # Dos registros simultáneos con el mismo usuario o correo
+        bd.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El nombre de usuario o el correo ya están registrados"
+        )
     bd.refresh(nuevo_usuario)
     
     return respuesta_ok(RespuestaUsuario.model_validate(nuevo_usuario).model_dump(), "Usuario registrado")
@@ -310,7 +339,8 @@ async def iniciar_sesion(credenciales: LoginUsuario, bd: Session = Depends(obten
         Usuario.usuario == credenciales.usuario.lower()
     ).first()
     
-    if not usuario or not verificar_contrasena(credenciales.contrasena, usuario.contrasena_hash):
+    hash_a_comparar = usuario.contrasena_hash if usuario else HASH_FICTICIO
+    if not verificar_contrasena(credenciales.contrasena, hash_a_comparar) or not usuario:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Usuario o contraseña incorrectos"
