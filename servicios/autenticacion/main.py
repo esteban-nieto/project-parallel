@@ -41,7 +41,7 @@ if ALGORITMO_JWT not in {"HS256", "HS384", "HS512"}:
     raise RuntimeError("JWT_ALGORITHM debe ser HS256, HS384 o HS512")
 
 # ==================== CONFIGURACIÓN BASE DE DATOS ====================
-if "connect_timeout=" not in URL_BASE_DATOS:
+if URL_BASE_DATOS.startswith("postgresql") and "connect_timeout=" not in URL_BASE_DATOS:
     sep = "&" if "?" in URL_BASE_DATOS else "?"
     URL_BASE_DATOS = f"{URL_BASE_DATOS}{sep}connect_timeout=5"
 motor = create_engine(URL_BASE_DATOS, pool_pre_ping=True)
