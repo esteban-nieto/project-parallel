@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
 import google.generativeai as genai
+import asyncio
 import json
 import re
 from datetime import datetime, timezone
@@ -88,9 +89,12 @@ coleccion_cache_ia = bd.cache_ia
 coleccion_logs_ia = bd.logs_ia
 
 # ==================== ESQUEMAS ====================
+# Una transcripción larga cabe de sobra; esto evita prompts gigantes contra la cuota de Gemini
+MAX_CARACTERES_TEXTO = 20000
+
 class SolicitudAnalisis(BaseModel):
-    texto: str = Field(..., min_length=10, description="Texto a analizar")
-    tipo: str = Field(default="historia_clinica", description="Tipo de análisis")
+    texto: str = Field(..., min_length=10, max_length=MAX_CARACTERES_TEXTO, description="Texto a analizar")
+    tipo: str = Field(default="historia_clinica", max_length=50, description="Tipo de análisis")
     usar_cache: bool = Field(default=True, description="Usar caché si está disponible")
 
 class CamposExtraidos(BaseModel):
@@ -110,8 +114,8 @@ class RespuestaAnalisis(BaseModel):
 
 # ==================== ESQUEMAS EXTRA ====================
 class SolicitudExtraccion(BaseModel):
-    texto: str = Field(..., min_length=5, description="Texto a analizar")
-    tipo: str = Field(..., description="personales|acompanante|representante")
+    texto: str = Field(..., min_length=5, max_length=MAX_CARACTERES_TEXTO, description="Texto a analizar")
+    tipo: str = Field(..., max_length=50, description="personales|acompanante|representante")
     usar_cache: bool = Field(default=True, description="Usar cache si esta disponible")
 
 class RespuestaExtraccion(BaseModel):
@@ -142,6 +146,12 @@ def verificar_token(authorization: Optional[str] = Header(None)) -> dict:
     if payload.get("tipo") == "refresco":
         raise HTTPException(status_code=401, detail="Token inválido")
     return payload
+
+def id_usuario_de(datos_usuario: dict) -> int:
+    try:
+        return int(datos_usuario.get("sub"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Token inválido")
 
 def generar_hash_cache(texto: str) -> str:
     """Generar hash para caché"""
@@ -839,8 +849,8 @@ async def analizar_texto(
     
     inicio = datetime.now(timezone.utc)
     
-    # Verificar caché
-    hash_texto = generar_hash_cache(solicitud.texto)
+    # Verificar caché (con prefijo para no chocar con las claves de /extraer)
+    hash_texto = generar_hash_cache(f"analisis:{solicitud.texto}")
     desde_cache = False
     
     if solicitud.usar_cache:
@@ -850,20 +860,20 @@ async def analizar_texto(
             resultado = resultado_cache
             tiempo_ms = 10  # Caché es casi instantáneo
         else:
-            # Analizar con IA
-            resultado = analizar_con_gemini(solicitud.texto)
+            # Analizar con IA; la llamada a Gemini es bloqueante
+            resultado = await asyncio.to_thread(analizar_con_gemini, solicitud.texto)
             tiempo_ms = int((datetime.now(timezone.utc) - inicio).total_seconds() * 1000)
             
             # Guardar en caché
             await guardar_en_cache(hash_texto, resultado, solicitud.texto)
     else:
         # Forzar análisis sin caché
-        resultado = analizar_con_gemini(solicitud.texto)
+        resultado = await asyncio.to_thread(analizar_con_gemini, solicitud.texto)
         tiempo_ms = int((datetime.now(timezone.utc) - inicio).total_seconds() * 1000)
     
     # Registrar uso
     await registrar_log_ia(
-        id_usuario=int(datos_usuario.get("sub")),
+        id_usuario=id_usuario_de(datos_usuario),
         texto_entrada=solicitud.texto,
         resultado=resultado,
         tiempo_ms=tiempo_ms,
@@ -893,15 +903,15 @@ async def extraer_campos(
             resultado = resultado_cache
             tiempo_ms = 10
         else:
-            resultado = analizar_extraccion(solicitud.texto, tipo)
+            resultado = await asyncio.to_thread(analizar_extraccion, solicitud.texto, tipo)
             tiempo_ms = int((datetime.now(timezone.utc) - inicio).total_seconds() * 1000)
             await guardar_en_cache(hash_texto, resultado, solicitud.texto)
     else:
-        resultado = analizar_extraccion(solicitud.texto, tipo)
+        resultado = await asyncio.to_thread(analizar_extraccion, solicitud.texto, tipo)
         tiempo_ms = int((datetime.now(timezone.utc) - inicio).total_seconds() * 1000)
 
     await registrar_log_ia(
-        id_usuario=int(datos_usuario.get("sub")),
+        id_usuario=id_usuario_de(datos_usuario),
         texto_entrada=solicitud.texto,
         resultado=resultado,
         tiempo_ms=tiempo_ms,
@@ -917,7 +927,7 @@ async def obtener_estadisticas_ia(
 ):
     """Obtener estadísticas de uso de IA del usuario"""
     
-    id_usuario = int(datos_usuario.get("sub"))
+    id_usuario = id_usuario_de(datos_usuario)
     
     # Contar análisis totales
     total = await coleccion_logs_ia.count_documents({"id_usuario": id_usuario})
