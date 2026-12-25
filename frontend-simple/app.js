@@ -153,7 +153,7 @@ async function esperarTranscripcion(idAudio, section) {
   setAudioStatus(section, "Transcribiendo...");
   const maxIntentos = 180; // ~90s con intervalo de 500ms
   for (let i = 0; i < maxIntentos; i += 1) {
-    const estado = await apiFetch(state.api.audio, `/api/v1/audio/${idAudio}/estado`);
+    const estado = await apiFetch(state.api.audio, `/api/v1/audio/${encodeURIComponent(idAudio)}/estado`);
     if (estado.estado === "completado" && estado.transcripcion) {
       const resp = document.getElementById(`resp-${section}`);
       if (resp) {
