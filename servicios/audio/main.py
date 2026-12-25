@@ -73,6 +73,8 @@ bucket_archivos = AsyncIOMotorGridFSBucket(bd, bucket_name="archivos_audio")
 print("🔄 Cargando modelo Whisper...")
 modelo_whisper = whisper.load_model(WHISPER_MODELO)
 print(f"✅ Modelo Whisper cargado ({WHISPER_MODELO})")
+# Whisper en CPU consume mucha memoria; varias transcripciones a la vez tumban el contenedor
+semaforo_whisper = asyncio.Semaphore(max(1, int(os.getenv("WHISPER_CONCURRENCIA", "1"))))
 
 # ==================== ESQUEMAS ====================
 class RespuestaSubidaAudio(BaseModel):
@@ -257,18 +259,19 @@ async def transcribir_audio(id_audio: str):
                 "verbose": False,
             }
             inicio = datetime.now(timezone.utc)
-            resultado = await asyncio.to_thread(
-                modelo_whisper.transcribe,
-                ruta_tmp,
-                **transcribe_kwargs,
-            )
+            async with semaforo_whisper:
+                resultado = await asyncio.to_thread(
+                    modelo_whisper.transcribe,
+                    ruta_tmp,
+                    **transcribe_kwargs,
+                )
             duracion_ms = int((datetime.now(timezone.utc) - inicio).total_seconds() * 1000)
             transcripcion_raw = resultado.get("text", "").strip()
             
             # Limpiar transcripción
             transcripcion = limpiar_transcripcion(transcripcion_raw)
             
-            print(f"✅ Transcripción completada en {duracion_ms} ms: {transcripcion[:100]}...")
+            print(f"✅ Transcripción de {id_audio} completada en {duracion_ms} ms")
             
             # Actualizar documento con transcripción
             await coleccion_audios.update_one(
@@ -296,7 +299,7 @@ async def transcribir_audio(id_audio: str):
             {
                 "$set": {
                     "estado": "fallido",
-                    "error": str(e),
+                    "error": "No se pudo transcribir el audio",
                     "fecha_procesamiento": datetime.now(timezone.utc)
                 }
             }
